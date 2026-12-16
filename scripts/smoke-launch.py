@@ -13,6 +13,10 @@ Qt both set; on macOS winlist prints the window server's list, which names the o
 A program fails when it exits on its own (a missing shared library ends it at once; its output
 is printed) or shows nothing. Only processes started here are ended, by their own PID.
 
+With --shots <folder> the screen is saved as a PNG while each program named in --shoot has
+its window up (ImageMagick's import on Linux, screencapture on macOS), so a person can look at
+what the build draws.
+
 What this does not catch: anything after the first window. A program that falls back quietly
 when a run-time file is missing still passes.
 """
@@ -85,6 +89,18 @@ def windows_of(pid):
     return result
 
 
+def screenshot(path):
+    if sys.platform == 'darwin':
+        cmd = ['screencapture', '-x', path]
+    else:
+        cmd = ['import', '-window', 'root', path]
+    try:
+        r = subprocess.run(cmd, capture_output=True, timeout=60)
+        return r.returncode == 0 and os.path.isfile(path)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
 def end(proc):
     if proc.poll() is None:
         proc.send_signal(signal.SIGTERM)
@@ -100,6 +116,9 @@ def main():
     ap.add_argument('root', help='the unpacked archive folder (the one holding classic/, modern/, tools/)')
     ap.add_argument('--timeout', type=int, default=30)
     ap.add_argument('--winlist', help='macOS: the compiled scripts/winlist.swift')
+    ap.add_argument('--shots', help='folder for screenshots')
+    ap.add_argument('--shoot', default='demo,TyWordpad,admin,music,themebuilder,grid_example',
+                    help='program names to take a screenshot of (comma-separated)')
     a = ap.parse_args()
     global WINLIST
     if sys.platform == 'darwin':
@@ -116,6 +135,9 @@ def main():
     if not programs:
         raise SystemExit('smoke-launch: no programs below ' + a.root)
     bad, ok = [], 0
+    shoot = {n.strip() for n in a.shoot.split(',') if n.strip()} if a.shots else set()
+    if a.shots:
+        os.makedirs(a.shots, exist_ok=True)
     for path in programs:
         rel = os.path.relpath(path, a.root)
         log = tempfile.TemporaryFile()
@@ -130,6 +152,11 @@ def main():
                 big = [w for w in windows_of(proc.pid) if w[1] >= 50 and w[2] >= 30]
                 if big:
                     shown = big[0]
+                    if os.path.basename(path) in shoot:
+                        time.sleep(3)          # let it finish its first paint
+                        if proc.poll() is None:
+                            shot = os.path.join(a.shots, os.path.basename(path) + '.png')
+                            print('        screenshot %s' % ('saved' if screenshot(shot) else 'FAILED'))
                     break
         finally:
             code = proc.poll()

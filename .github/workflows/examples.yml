@@ -64,7 +64,7 @@ jobs:
       - name: System packages
         run: |
           sudo apt-get update -q
-          pkgs="fpc make binutils git xz-utils patchelf xvfb xdotool libcups2-dev libfontconfig1-dev"
+          pkgs="fpc make binutils git xz-utils patchelf xvfb xdotool imagemagick fonts-noto-cjk libcups2-dev libfontconfig1-dev"
           if [ "$WS" = gtk2 ]; then pkgs="$pkgs libgtk2.0-dev"; fi
           if [ "$WS" = qt6 ]; then pkgs="$pkgs qt6-base-dev qt6-base-private-dev libgl1-mesa-dev"; fi
           sudo apt-get install -y -q --no-install-recommends $pkgs
@@ -118,7 +118,15 @@ jobs:
             export QT_QPA_PLATFORM=xcb
           fi
           xvfb-run -a -s "-screen 0 1920x1200x24" \
-            python3 ci/scripts/smoke-launch.py "$RUNNER_TEMP"/x/TyControls-*
+            python3 ci/scripts/smoke-launch.py --shots "$RUNNER_TEMP/shots" "$RUNNER_TEMP"/x/TyControls-*
+
+      - name: Screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screens-linux-${{ matrix.cpu }}-${{ matrix.ws }}
+          path: ${{ runner.temp }}/shots
+          if-no-files-found: ignore
 
       - name: Build logs
         if: failure()
@@ -217,7 +225,15 @@ jobs:
           codesign -dv "$app" 2>&1 | head -8 || true
           ls -la "$app/Contents/MacOS" "$app/Contents/Resources"
           swiftc -O ci/scripts/winlist.swift -o "$RUNNER_TEMP/winlist"
-          python3 ci/scripts/smoke-launch.py --winlist "$RUNNER_TEMP/winlist" "$RUNNER_TEMP"/x/TyControls-*
+          python3 ci/scripts/smoke-launch.py --winlist "$RUNNER_TEMP/winlist" --shots "$RUNNER_TEMP/shots" "$RUNNER_TEMP"/x/TyControls-*
+
+      - name: Screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screens-macos-${{ matrix.cpu }}
+          path: ${{ runner.temp }}/shots
+          if-no-files-found: ignore
 
       - name: Build logs
         if: failure()
