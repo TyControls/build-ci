@@ -91,32 +91,10 @@ jobs:
       - name: BGRABitmap
         run: git clone --quiet --depth 1 --branch "$BGRA_TAG" https://github.com/bgrabitmap/bgrabitmap.git "$RUNNER_TEMP/bgrabitmap"
 
-      - name: Packages
+      - name: Packages and examples
         run: |
-          LAZ="$HOME/lazarus"
-          PCP="$RUNNER_TEMP/pcp"
-          lb() { "$LAZ/lazbuild" --lazarusdir="$LAZ" --pcp="$PCP" --ws="$WS" "$@"; }
-          for p in "$RUNNER_TEMP/bgrabitmap/bgrabitmap/bgrabitmappack.lpk" \
-                   "$PWD/ty/tycontrols.lpk" "$PWD/ty/tycontrols_db.lpk" "$PWD/ty/tycontrols_dt.lpk"; do
-            lb --add-package-link "$p"
-          done
-          # with their dependencies: this Lazarus tree belongs to the job, nothing else builds in it
-          for p in "$LAZ/components/synedit/synedit.lpk" "$LAZ/components/printers/printer4lazarus.lpk" \
-                   ty/tycontrols.lpk ty/tycontrols_db.lpk ty/tycontrols_dt.lpk; do
-            echo "::group::$(basename "$p")"
-            lb "$p" > "$RUNNER_TEMP/pkg.log" 2>&1 || { grep -nE 'Error|Fatal' "$RUNNER_TEMP/pkg.log" | head -30; tail -30 "$RUNNER_TEMP/pkg.log"; exit 1; }
-            tail -3 "$RUNNER_TEMP/pkg.log"
-            echo "::endgroup::"
-          done
-
-      - name: Examples
-        run: |
-          LAZ="$HOME/lazarus"
-          python3 ci/scripts/build-examples.py --tree ty --pcp "$RUNNER_TEMP/pcp" \
-            --lazbuild "$LAZ/lazbuild" --lazarusdir "$LAZ" \
-            --bgra "$RUNNER_TEMP/bgrabitmap/bgrabitmap/bgrabitmappack.lpk" \
-            --cpu "$CPU" --os linux --ws "$WS" --no-packages --jobs "$(nproc)" \
-            --log-dir "$RUNNER_TEMP/build-logs" ${ONLY:+--only "$ONLY"}
+          JOBS="$(nproc)" bash ci/scripts/ci-build.sh "$HOME/lazarus" \
+            "$RUNNER_TEMP/bgrabitmap/bgrabitmap/bgrabitmappack.lpk" ty "$CPU" linux "$WS"
 
       - name: Pack
         run: |
@@ -136,7 +114,7 @@ jobs:
             export QT_QPA_PLATFORM=xcb
           fi
           xvfb-run -a -s "-screen 0 1920x1200x24" \
-            python3 ci/scripts/smoke-x11.py "$RUNNER_TEMP"/x/TyControls-*
+            python3 ci/scripts/smoke-launch.py "$RUNNER_TEMP"/x/TyControls-*
 
       - name: Build logs
         if: failure()
@@ -151,6 +129,87 @@ jobs:
           name: examples-linux-${{ matrix.cpu }}-${{ matrix.ws }}
           path: |
             dist/*.tar.xz
+            dist/*.sha256
+          compression-level: 0
+          if-no-files-found: error
+
+  macos:
+    if: inputs.targets != 'linux'
+    name: macos ${{ matrix.cpu }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-15,       cpu: aarch64 }
+          - { runner: macos-15-intel, cpu: x86_64 }
+    env:
+      CPU: ${{ matrix.cpu }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: ci
+
+      - uses: actions/checkout@v4
+        with:
+          repository: TyControls/TyControls
+          ref: ${{ inputs.ref }}
+          path: ty
+
+      - name: Free Pascal
+        run: |
+          brew install fpc
+          fpc -iV
+          fpc -iTP -iTO
+          sw_vers
+          xcodebuild -version
+
+      - name: Cache Lazarus
+        uses: actions/cache@v4
+        with:
+          path: ~/lazarus
+          key: lazarus-${{ env.LAZARUS_TAG }}-${{ matrix.runner }}-cocoa-v1
+
+      - name: Lazarus
+        run: bash ci/scripts/install-lazarus.sh "$HOME/lazarus"
+
+      - name: BGRABitmap
+        run: git clone --quiet --depth 1 --branch "$BGRA_TAG" https://github.com/bgrabitmap/bgrabitmap.git "$RUNNER_TEMP/bgrabitmap"
+
+      - name: Packages and examples
+        run: |
+          JOBS="$(sysctl -n hw.ncpu)" bash ci/scripts/ci-build.sh "$HOME/lazarus" \
+            "$RUNNER_TEMP/bgrabitmap/bgrabitmap/bgrabitmappack.lpk" ty "$CPU" darwin cocoa
+
+      - name: Pack
+        run: |
+          python3 ci/scripts/pack-examples.py --tree ty --cpu "$CPU" --os darwin --ws cocoa \
+            --out "$GITHUB_WORKSPACE/dist" ${ONLY:+--only "$ONLY"}
+
+      - name: Start every app from the unpacked archive
+        run: |
+          mkdir "$RUNNER_TEMP/x"
+          ditto -x -k dist/*.zip "$RUNNER_TEMP/x"
+          app=$(find "$RUNNER_TEMP/x" -name '*.app' | head -1)
+          codesign --verify --verbose=2 "$app" || true
+          codesign -dv "$app" 2>&1 | head -8 || true
+          swiftc -O ci/scripts/winlist.swift -o "$RUNNER_TEMP/winlist"
+          python3 ci/scripts/smoke-launch.py --winlist "$RUNNER_TEMP/winlist" "$RUNNER_TEMP"/x/TyControls-*
+
+      - name: Build logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs-macos-${{ matrix.cpu }}
+          path: ${{ runner.temp }}/build-logs
+          if-no-files-found: ignore
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: examples-macos-${{ matrix.cpu }}
+          path: |
+            dist/*.zip
             dist/*.sha256
           compression-level: 0
           if-no-files-found: error

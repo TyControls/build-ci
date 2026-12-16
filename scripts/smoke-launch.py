@@ -1,19 +1,41 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Start every program of an unpacked examples archive on an X display and check that it
-shows a window. Meant to run under xvfb-run on a Linux runner:
+"""Start every program of an unpacked examples archive and check that it shows a window.
 
-    xvfb-run -a -s "-screen 0 1920x1200x24" python3 smoke-x11.py <unpacked archive folder>
+Linux, under xvfb-run:
+    xvfb-run -a -s "-screen 0 1920x1200x24" python3 smoke-launch.py <unpacked archive folder>
+macOS, in the runner's own desktop session (winlist is scripts/winlist.swift, compiled):
+    python3 smoke-launch.py --winlist ./winlist <unpacked archive folder>
 
-A program passes when, within --timeout seconds, it is still running and owns a mapped window
-of a usable size (xdotool finds windows by the _NET_WM_PID that GTK and Qt both set). It fails
-when it exits on its own (a missing shared library ends it at once; its output is printed) or
-shows nothing. Only processes started here are ended, by their own PID.
+A program passes when, within --timeout seconds, it is still running and owns a window of a
+usable size on the screen. On Linux xdotool finds the windows by the _NET_WM_PID that GTK and
+Qt both set; on macOS winlist prints the window server's list, which names the owning process.
+A program fails when it exits on its own (a missing shared library ends it at once; its output
+is printed) or shows nothing. Only processes started here are ended, by their own PID.
 
 What this does not catch: anything after the first window. A program that falls back quietly
 when a run-time file is missing still passes.
 """
 import argparse, os, shutil, signal, subprocess, sys, tempfile, time
+
+
+def apps_below(root):
+    """macOS: the executable of every <group>/<name>/<x>.app."""
+    found = []
+    for group in sorted(os.listdir(root)):
+        gdir = os.path.join(root, group)
+        if not os.path.isdir(gdir):
+            continue
+        for name in sorted(os.listdir(gdir)):
+            pdir = os.path.join(gdir, name)
+            if not os.path.isdir(pdir):
+                continue
+            for app in sorted(os.listdir(pdir)):
+                if app.endswith('.app'):
+                    exe = os.path.join(pdir, app, 'Contents', 'MacOS', app[:-4])
+                    if os.path.isfile(exe):
+                        found.append(exe)
+    return found
 
 
 def programs_below(root):
@@ -36,8 +58,19 @@ def programs_below(root):
     return found
 
 
+WINLIST = None
+
+
 def windows_of(pid):
-    """[(id, width, height)] of the mapped windows the process owns."""
+    """[(id, width, height)] of the on-screen windows the process owns."""
+    if WINLIST:
+        r = subprocess.run([WINLIST], capture_output=True, text=True)
+        result = []
+        for line in r.stdout.splitlines():
+            f = line.split()          # pid layer width height
+            if len(f) == 4 and f[0] == str(pid) and f[1] == '0':
+                result.append(('-', int(f[2]), int(f[3])))
+        return result
     r = subprocess.run(['xdotool', 'search', '--onlyvisible', '--pid', str(pid)],
                        capture_output=True, text=True)
     result = []
@@ -66,15 +99,22 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('root', help='the unpacked archive folder (the one holding classic/, modern/, tools/)')
     ap.add_argument('--timeout', type=int, default=30)
+    ap.add_argument('--winlist', help='macOS: the compiled scripts/winlist.swift')
     a = ap.parse_args()
-    if not os.environ.get('DISPLAY'):
-        raise SystemExit('smoke-x11: no DISPLAY; run under xvfb-run')
-    if not shutil.which('xdotool'):
-        raise SystemExit('smoke-x11: xdotool is not installed')
-
-    programs = programs_below(a.root)
+    global WINLIST
+    if sys.platform == 'darwin':
+        if not a.winlist or not os.path.isfile(a.winlist):
+            raise SystemExit('smoke-launch: --winlist <compiled winlist.swift> is required on macOS')
+        WINLIST = os.path.abspath(a.winlist)
+        programs = apps_below(a.root)
+    else:
+        if not os.environ.get('DISPLAY'):
+            raise SystemExit('smoke-launch: no DISPLAY; run under xvfb-run')
+        if not shutil.which('xdotool'):
+            raise SystemExit('smoke-launch: xdotool is not installed')
+        programs = programs_below(a.root)
     if not programs:
-        raise SystemExit('smoke-x11: no programs below ' + a.root)
+        raise SystemExit('smoke-launch: no programs below ' + a.root)
     bad, ok = [], 0
     for path in programs:
         rel = os.path.relpath(path, a.root)

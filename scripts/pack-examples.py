@@ -9,6 +9,7 @@ and writes one archive plus its .sha256 next to it:
 
     <out>/TyControls-<version>-examples-<platform>.7z        (Windows: solid LZMA2, needs 7z)
     <out>/TyControls-<version>-examples-<platform>.tar.xz    (Linux: programs 0755)
+    <out>/TyControls-<version>-examples-<platform>.zip       (macOS: .app bundles, made with ditto)
     <out>/<archive>.sha256                                    (sha256sum format)
 
 Inside, every program sits in a folder of its own, the same two levels as in the repository:
@@ -31,8 +32,13 @@ Usage:
 Exit code 1 (and the list of names) when an example has no built program for the target,
 unless --allow-missing is given; also non-zero on bad arguments or a tool that fails.
 
-Standard library only, and no assumption about the host: the same script packs the Linux
-archives on a Linux runner. macOS is not packed here (see the NotImplementedError below).
+On macOS every program becomes an .app bundle with its run-time files inside, next to the
+executable (Contents/MacOS): a downloaded, unsigned app is started from a read-only copy of
+the bundle alone, so files beside the bundle would not be found. Each bundle gets an ad-hoc
+signature; an arm64 Mac does not start a program without one.
+
+Standard library only. The Windows and Linux archives can be packed on any host; the macOS
+one needs a Mac (strip, codesign, ditto).
 """
 import argparse, glob, hashlib, os, re, shutil, stat, subprocess, sys, tarfile, time
 import xml.etree.ElementTree as ET
@@ -242,7 +248,7 @@ def platform_name(cpu, target_os, ws):
         arch = {'aarch64': 'arm64', 'x86_64': 'x86_64', 'i386': 'i386', 'arm': 'arm'}.get(cpu, cpu)
         return 'linux-%s-%s' % (arch, ws)
     if target_os == 'darwin':
-        return 'macos'
+        return 'macos-%s' % {'aarch64': 'arm64'}.get(cpu, cpu)
     raise SystemExit('pack-examples: unsupported --os ' + target_os)
 
 
@@ -290,6 +296,18 @@ def readme(version, platform, cpu, target_os, ws, programs, bundled=()):
                    'may say "Windows protected your PC". Click "More info", then "Run anyway".')
         sign_zh = ('程序没有数字签名。第一次运行时，Windows SmartScreen 可能提示'
                    '“Windows 已保护你的电脑”，点“更多信息”，再点“仍要运行”。')
+    elif target_os == 'darwin':
+        chip_en = 'Apple silicon' if cpu == 'aarch64' else 'Intel'
+        chip_zh = 'Apple 芯片' if cpu == 'aarch64' else 'Intel 芯片'
+        where_en, where_zh = 'macOS (%s)' % chip_en, 'macOS（%s）' % chip_zh
+        start_en, start_zh = 'start an app by double-clicking it', '双击 app 就能运行'
+        sign_en = ('The apps are not signed by a registered developer, so macOS refuses the first '
+                   'start. Either open System Settings > Privacy & Security after that refusal and '
+                   'click "Open Anyway", or clear the download mark of the whole folder once in '
+                   'Terminal: xattr -dr com.apple.quarantine <the unpacked folder>')
+        sign_zh = ('这些 app 没有用注册开发者的证书签名，第一次打开会被 macOS 拦下。被拦之后到'
+                   '“系统设置 > 隐私与安全性”里点“仍要打开”；或者在终端里把整个文件夹的下载标记'
+                   '一次清掉：xattr -dr com.apple.quarantine <解压出来的文件夹>')
     else:
         lib = {'gtk2': 'GTK 2', 'qt5': 'Qt 5', 'qt6': 'Qt 6'}.get(ws, ws)
         where_en, where_zh = 'Linux %s with %s' % (cpu, lib), 'Linux %s %s' % (cpu, lib)
@@ -314,9 +332,13 @@ def readme(version, platform, cpu, target_os, ws, programs, bundled=()):
     en += _wrap('These are the example programs of TyControls %s, built for %s and ready to run. '
                 'TyControls is a library of themed controls for Lazarus and Free Pascal; each '
                 'program here shows part of it.' % (version, where_en)) + ['']
-    en += _wrap('Nothing needs to be installed: unpack the archive anywhere and %s. Keep each '
-                'program together with the files next to it (languages, themes, assets): it reads '
-                'them while it runs.' % start_en) + ['']
+    if target_os == 'darwin':
+        en += _wrap('Nothing needs to be installed: unpack the archive anywhere and %s. Each app '
+                    'carries the files it reads (languages, themes, assets) inside.' % start_en) + ['']
+    else:
+        en += _wrap('Nothing needs to be installed: unpack the archive anywhere and %s. Keep each '
+                    'program together with the files next to it (languages, themes, assets): it reads '
+                    'them while it runs.' % start_en) + ['']
     en += _wrap(sign_en) + ['']
     if picks:
         en += ['Good ones to open first:', '']
@@ -330,8 +352,12 @@ def readme(version, platform, cpu, target_os, ws, programs, bundled=()):
     zh += _wrap('这是 TyControls %s 的示例程序，已经为 %s%s编译好，可以直接运行。'
                 'TyControls 是给 Lazarus 和 Free Pascal 用的一套带主题的控件库，'
                 '每个程序演示其中一部分。' % (version, where_zh, gap)) + ['']
-    zh += _wrap('不用安装：把压缩包解到任意位置，%s。程序旁边的文件'
-                '（languages、themes、assets 等）运行时要读，请和程序放在一起。' % start_zh) + ['']
+    if target_os == 'darwin':
+        zh += _wrap('不用安装：把压缩包解到任意位置，%s。每个 app 运行时要读的文件'
+                    '（languages、themes、assets 等）都在它自己里面。' % start_zh) + ['']
+    else:
+        zh += _wrap('不用安装：把压缩包解到任意位置，%s。程序旁边的文件'
+                    '（languages、themes、assets 等）运行时要读，请和程序放在一起。' % start_zh) + ['']
     zh += _wrap(sign_zh) + ['']
     if picks:
         zh += ['可以先看这几个：', '']
@@ -420,6 +446,76 @@ def make_tar_xz(staging_parent, root_name, archive, programs):
                 tar.addfile(info)
 
 
+INFO_PLIST = '''<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key><string>en</string>
+  <key>CFBundleExecutable</key><string>%(exe)s</string>
+  <key>CFBundleName</key><string>%(exe)s</string>
+  <key>CFBundleIdentifier</key><string>%(ident)s</string>
+  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleSignature</key><string>????</string>
+  <key>CFBundleShortVersionString</key><string>%(version)s</string>
+  <key>CFBundleVersion</key><string>%(version)s</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSPrincipalClass</key><string>NSApplication</string>
+</dict>
+</plist>
+'''
+
+
+def write_bundle_info(app_dir, exe_name, rel, version):
+    """Contents/Info.plist and PkgInfo of an .app whose executable is already in place."""
+    ident = 'io.github.tycontrols.examples.' + re.sub(r'[^A-Za-z0-9]+', '-', rel).strip('-').lower()
+    contents = os.path.join(app_dir, 'Contents')
+    with open(os.path.join(contents, 'Info.plist'), 'w', encoding='utf-8', newline='\n') as h:
+        h.write(INFO_PLIST % {'exe': exe_name, 'ident': ident, 'version': version})
+    with open(os.path.join(contents, 'PkgInfo'), 'w', newline='\n') as h:
+        h.write('APPL????')
+
+
+def strip_program(strip, path, target_os):
+    """Removes the debug information and the symbols a program does not need to run."""
+    if target_os == 'darwin':
+        # Apple's strip: no --strip-all. Plain strip takes the most; it refuses some programs
+        # ("symbols referenced by indirect symbol table entries"), -x and -S take less.
+        tries = [[strip, path], [strip, '-x', path], [strip, '-S', path]]
+    else:
+        tries = [[strip, '--strip-all', path]]
+    for cmd in tries:
+        r = subprocess.run(cmd, capture_output=True)
+        if r.returncode == 0:
+            return
+    sys.stderr.write(r.stderr.decode('utf-8', 'replace'))
+    raise SystemExit('pack-examples: strip failed on %s' % path)
+
+
+def sign_bundle(app_dir, exe_path):
+    """Ad-hoc signature, after everything is in the bundle. The whole bundle when codesign takes
+    it; otherwise the executable alone, which is what an arm64 Mac insists on."""
+    r = subprocess.run(['codesign', '--force', '--deep', '-s', '-', app_dir], capture_output=True)
+    if r.returncode == 0:
+        return 'bundle'
+    first = r.stderr.decode('utf-8', 'replace').strip()
+    r = subprocess.run(['codesign', '--force', '-s', '-', exe_path], capture_output=True)
+    if r.returncode != 0:
+        sys.stderr.write(first + '\n' + r.stderr.decode('utf-8', 'replace'))
+        raise SystemExit('pack-examples: codesign failed on %s' % app_dir)
+    return 'executable only (%s)' % first.splitlines()[-1] if first else 'executable only'
+
+
+def make_zip_ditto(staging_parent, root_name, archive):
+    if os.path.exists(archive):
+        os.remove(archive)
+    r = subprocess.run(['ditto', '-c', '-k', '--keepParent', os.path.join(staging_parent, root_name), archive],
+                       capture_output=True)
+    if r.returncode != 0:
+        sys.stderr.write(r.stderr.decode('utf-8', 'replace'))
+        raise SystemExit('pack-examples: ditto failed with exit code %d' % r.returncode)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description='Pack the built examples of one target into an archive.')
     ap.add_argument('--cpu', required=True, help='FPC target CPU: x86_64, i386, aarch64')
@@ -441,14 +537,14 @@ def main(argv=None):
 
     tree = os.path.abspath(a.tree)
     platform = platform_name(a.cpu, a.target_os, a.ws)
-    if a.target_os == 'darwin':
-        # The macOS job builds .app bundles (the program plus Info.plist and resources) and zips
-        # them itself with ditto, which keeps the bundle's symlinks and extended attributes.
-        raise NotImplementedError('macOS archives are made by the macOS job: it zips the .app bundles itself')
+    is_darwin = a.target_os == 'darwin'
+    if is_darwin and sys.platform != 'darwin':
+        raise SystemExit('pack-examples: the macOS archive is packed on a Mac (strip, codesign, ditto)')
     version = read_version(tree)
     root_name = 'TyControls-%s-examples-%s' % (version, platform)
     is_windows = a.target_os.startswith('win')
-    archive = os.path.join(os.path.abspath(a.out), root_name + ('.7z' if is_windows else '.tar.xz'))
+    ext = '.7z' if is_windows else '.zip' if is_darwin else '.tar.xz'
+    archive = os.path.join(os.path.abspath(a.out), root_name + ext)
 
     strip = None if a.no_strip else find_strip(a.strip)
     if not a.no_strip and not strip:
@@ -492,20 +588,22 @@ def main(argv=None):
     programs, readme_programs = [], {}
     for p, exe in built:
         dest_dir = os.path.join(staging, *p.rel.split('/'))
+        app_dir = None
+        if is_darwin:
+            # <program>.app/Contents/MacOS/<program>, the run-time files beside the executable
+            app_dir = os.path.join(dest_dir, os.path.basename(exe) + '.app')
+            dest_dir = os.path.join(app_dir, 'Contents', 'MacOS')
         os.makedirs(dest_dir, exist_ok=True)
         dest = os.path.join(dest_dir, os.path.basename(exe))
         shutil.copy2(exe, dest)
         size_built += os.path.getsize(dest)
         if strip:
-            r = subprocess.run([strip, '--strip-all', dest], capture_output=True)
-            if r.returncode != 0:
-                sys.stderr.write(r.stderr.decode('utf-8', 'replace'))
-                raise SystemExit('pack-examples: strip failed on %s' % exe)
+            strip_program(strip, dest, a.target_os)
         if not is_windows:
             os.chmod(dest, os.stat(dest).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
         size_stripped += os.path.getsize(dest)
         programs.append(dest)
-        readme_programs[p.rel] = p.rel + '/' + os.path.basename(exe)
+        readme_programs[p.rel] = p.rel + '/' + os.path.basename(exe) + ('.app' if is_darwin else '')
         files, wants_themes = runtime_files(p, tree, tracked)
         for f in files:
             d = os.path.join(dest_dir, *f.split('/'))
@@ -516,13 +614,17 @@ def main(argv=None):
                 d = os.path.join(dest_dir, 'themes', *f.split('/'))
                 os.makedirs(os.path.dirname(d), exist_ok=True)
                 shutil.copy2(os.path.join(tree, 'themes', *f.split('/')), d)
-        print('%-24s %-22s %6.1f MB  %3d file(s)%s' % (
+        signed = ''
+        if is_darwin:
+            write_bundle_info(app_dir, os.path.basename(exe), p.rel, version)
+            signed = '  signed: ' + sign_bundle(app_dir, dest)
+        print('%-24s %-22s %6.1f MB  %3d file(s)%s%s' % (
             p.rel, os.path.basename(exe), os.path.getsize(dest) / 1e6, len(files),
-            '  + themes/' if wants_themes else ''))
+            '  + themes/' if wants_themes else '', signed))
 
     bundled = []
     if a.bundle_lib:
-        if is_windows:
+        if a.target_os != 'linux':
             raise SystemExit('pack-examples: --bundle-lib is for linux')
         patchelf = shutil.which('patchelf')
         if not patchelf:
@@ -554,6 +656,8 @@ def main(argv=None):
     t0 = time.time()
     if is_windows:
         make_7z(sevenzip, staging_parent, root_name, archive)
+    elif is_darwin:
+        make_zip_ditto(staging_parent, root_name, archive)
     else:
         make_tar_xz(staging_parent, root_name, archive, programs)
     digest = sha256_of(archive)
