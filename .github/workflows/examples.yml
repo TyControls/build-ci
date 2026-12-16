@@ -205,10 +205,17 @@ jobs:
       - name: Start every app from the unpacked archive
         run: |
           mkdir "$RUNNER_TEMP/x"
-          ditto -x -k dist/*.zip "$RUNNER_TEMP/x"
+          tar -xJf dist/*.tar.xz -C "$RUNNER_TEMP/x"
+          # every bundle's seal must have survived the archive
+          bad=0
+          while IFS= read -r app; do
+            codesign --verify --deep --strict "$app" || bad=$((bad + 1))
+          done < <(find "$RUNNER_TEMP/x" -name '*.app')
+          echo "bundles with a broken signature: $bad"
+          [ "$bad" = 0 ]
           app=$(find "$RUNNER_TEMP/x" -name '*.app' | head -1)
-          codesign --verify --verbose=2 "$app" || true
           codesign -dv "$app" 2>&1 | head -8 || true
+          ls -la "$app/Contents/MacOS" "$app/Contents/Resources"
           swiftc -O ci/scripts/winlist.swift -o "$RUNNER_TEMP/winlist"
           python3 ci/scripts/smoke-launch.py --winlist "$RUNNER_TEMP/winlist" "$RUNNER_TEMP"/x/TyControls-*
 
@@ -224,7 +231,7 @@ jobs:
         with:
           name: examples-macos-${{ matrix.cpu }}
           path: |
-            dist/*.zip
+            dist/*.tar.xz
             dist/*.sha256
           compression-level: 0
           if-no-files-found: error

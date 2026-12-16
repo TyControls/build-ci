@@ -9,7 +9,7 @@ and writes one archive plus its .sha256 next to it:
 
     <out>/TyControls-<version>-examples-<platform>.7z        (Windows: solid LZMA2, needs 7z)
     <out>/TyControls-<version>-examples-<platform>.tar.xz    (Linux: programs 0755)
-    <out>/TyControls-<version>-examples-<platform>.zip       (macOS: .app bundles, made with ditto)
+    <out>/TyControls-<version>-examples-<platform>.tar.xz    (macOS: .app bundles)
     <out>/<archive>.sha256                                    (sha256sum format)
 
 Inside, every program sits in a folder of its own, the same two levels as in the repository:
@@ -32,13 +32,16 @@ Usage:
 Exit code 1 (and the list of names) when an example has no built program for the target,
 unless --allow-missing is given; also non-zero on bad arguments or a tool that fails.
 
-On macOS every program becomes an .app bundle with its run-time files inside, next to the
-executable (Contents/MacOS): a downloaded, unsigned app is started from a read-only copy of
-the bundle alone, so files beside the bundle would not be found. Each bundle gets an ad-hoc
-signature; an arm64 Mac does not start a program without one.
+On macOS every program becomes an .app bundle with its run-time files inside: a downloaded,
+unsigned app is started from a read-only copy of the bundle alone, so files beside the bundle
+would not be found. The files are in Contents/Resources, and Contents/MacOS has a symbolic link
+to each, because the programs look next to the executable. (Plain files next to the executable
+would be signed through extended attributes, which a .tar does not carry; a bundle whose seal
+is broken is reported as damaged.) Each bundle gets an ad-hoc signature; an arm64 Mac does not
+start a program without one.
 
 Standard library only. The Windows and Linux archives can be packed on any host; the macOS
-one needs a Mac (strip, codesign, ditto).
+one needs a Mac (strip, codesign).
 """
 import argparse, glob, hashlib, os, re, shutil, stat, subprocess, sys, tarfile, time
 import xml.etree.ElementTree as ET
@@ -426,6 +429,8 @@ def make_tar_xz(staging_parent, root_name, archive, programs):
     for dirpath, dirnames, filenames in os.walk(os.path.join(staging_parent, root_name)):
         dirnames.sort()
         entries.append(dirpath)
+        # a symbolic link to a folder: os.walk lists it and does not go into it
+        entries += [os.path.join(dirpath, d) for d in dirnames if os.path.islink(os.path.join(dirpath, d))]
         entries += [os.path.join(dirpath, f) for f in sorted(filenames)]
     with tarfile.open(archive, 'w:xz', preset=9, format=tarfile.PAX_FORMAT) as tar:
         for path in entries:
@@ -476,6 +481,9 @@ def write_bundle_info(app_dir, exe_name, rel, version):
         h.write('APPL????')
 
 
+STRIP_FORMS = set()      # the strip options that worked, for the summary
+
+
 def strip_program(strip, path, target_os):
     """Removes the debug information and the symbols a program does not need to run."""
     if target_os == 'darwin':
@@ -487,6 +495,7 @@ def strip_program(strip, path, target_os):
     for cmd in tries:
         r = subprocess.run(cmd, capture_output=True)
         if r.returncode == 0:
+            STRIP_FORMS.add(' '.join(cmd[1:-1]) or '(no option)')
             return
     sys.stderr.write(r.stderr.decode('utf-8', 'replace'))
     raise SystemExit('pack-examples: strip failed on %s' % path)
@@ -504,16 +513,6 @@ def sign_bundle(app_dir, exe_path):
         sys.stderr.write(first + '\n' + r.stderr.decode('utf-8', 'replace'))
         raise SystemExit('pack-examples: codesign failed on %s' % app_dir)
     return 'executable only (%s)' % first.splitlines()[-1] if first else 'executable only'
-
-
-def make_zip_ditto(staging_parent, root_name, archive):
-    if os.path.exists(archive):
-        os.remove(archive)
-    r = subprocess.run(['ditto', '-c', '-k', '--keepParent', os.path.join(staging_parent, root_name), archive],
-                       capture_output=True)
-    if r.returncode != 0:
-        sys.stderr.write(r.stderr.decode('utf-8', 'replace'))
-        raise SystemExit('pack-examples: ditto failed with exit code %d' % r.returncode)
 
 
 def main(argv=None):
@@ -539,12 +538,11 @@ def main(argv=None):
     platform = platform_name(a.cpu, a.target_os, a.ws)
     is_darwin = a.target_os == 'darwin'
     if is_darwin and sys.platform != 'darwin':
-        raise SystemExit('pack-examples: the macOS archive is packed on a Mac (strip, codesign, ditto)')
+        raise SystemExit('pack-examples: the macOS archive is packed on a Mac (strip, codesign)')
     version = read_version(tree)
     root_name = 'TyControls-%s-examples-%s' % (version, platform)
     is_windows = a.target_os.startswith('win')
-    ext = '.7z' if is_windows else '.zip' if is_darwin else '.tar.xz'
-    archive = os.path.join(os.path.abspath(a.out), root_name + ext)
+    archive = os.path.join(os.path.abspath(a.out), root_name + ('.7z' if is_windows else '.tar.xz'))
 
     strip = None if a.no_strip else find_strip(a.strip)
     if not a.no_strip and not strip:
@@ -590,11 +588,15 @@ def main(argv=None):
         dest_dir = os.path.join(staging, *p.rel.split('/'))
         app_dir = None
         if is_darwin:
-            # <program>.app/Contents/MacOS/<program>, the run-time files beside the executable
+            # <program>.app/Contents/MacOS/<program>; the run-time files in Contents/Resources
             app_dir = os.path.join(dest_dir, os.path.basename(exe) + '.app')
-            dest_dir = os.path.join(app_dir, 'Contents', 'MacOS')
+            exe_dir = os.path.join(app_dir, 'Contents', 'MacOS')
+            dest_dir = os.path.join(app_dir, 'Contents', 'Resources')
+            os.makedirs(exe_dir)
+        else:
+            exe_dir = dest_dir
         os.makedirs(dest_dir, exist_ok=True)
-        dest = os.path.join(dest_dir, os.path.basename(exe))
+        dest = os.path.join(exe_dir, os.path.basename(exe))
         shutil.copy2(exe, dest)
         size_built += os.path.getsize(dest)
         if strip:
@@ -616,6 +618,9 @@ def main(argv=None):
                 shutil.copy2(os.path.join(tree, 'themes', *f.split('/')), d)
         signed = ''
         if is_darwin:
+            # the programs look next to the executable: one link there for each file and folder
+            for name in sorted(os.listdir(dest_dir)):
+                os.symlink('../Resources/' + name, os.path.join(exe_dir, name))
             write_bundle_info(app_dir, os.path.basename(exe), p.rel, version)
             signed = '  signed: ' + sign_bundle(app_dir, dest)
         print('%-24s %-22s %6.1f MB  %3d file(s)%s%s' % (
@@ -656,18 +661,18 @@ def main(argv=None):
     t0 = time.time()
     if is_windows:
         make_7z(sevenzip, staging_parent, root_name, archive)
-    elif is_darwin:
-        make_zip_ditto(staging_parent, root_name, archive)
     else:
         make_tar_xz(staging_parent, root_name, archive, programs)
     digest = sha256_of(archive)
     with open(archive + '.sha256', 'wb') as h:
         h.write(('%s  %s\n' % (digest, os.path.basename(archive))).encode('ascii'))
 
-    tree_size = sum(os.path.getsize(os.path.join(d, f)) for d, _, fs in os.walk(staging) for f in fs)
+    tree_size = sum(os.lstat(os.path.join(d, f)).st_size for d, _, fs in os.walk(staging) for f in fs)
     print('')
     print('%d program(s): %.1f MB as built, %.1f MB stripped; packed tree %.1f MB' % (
         len(programs), size_built / 1e6, size_stripped / 1e6, tree_size / 1e6))
+    if is_darwin and STRIP_FORMS:
+        print('strip took: ' + ', '.join(sorted(STRIP_FORMS)))
     print('%s  %.1f MB  (%.0f s)' % (archive, os.path.getsize(archive) / 1e6, time.time() - t0))
     print('sha256 %s' % digest)
     if a.keep_staging:
