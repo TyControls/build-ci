@@ -159,7 +159,17 @@ jobs:
 
       - name: Free Pascal
         run: |
-          brew install fpc
+          # The official 3.2.2 package: both architectures, already compiled. (Homebrew has no
+          # bottle for Intel any more, and its source build fails with the current assembler.)
+          curl -fL --retry 5 --retry-delay 10 -o "$RUNNER_TEMP/fpc.dmg" \
+            "https://downloads.sourceforge.net/project/freepascal/Mac%20OS%20X/3.2.2/fpc-3.2.2.intelarm64-macosx.dmg"
+          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/fpc-dmg" "$RUNNER_TEMP/fpc.dmg"
+          ls "$RUNNER_TEMP/fpc-dmg"
+          sudo installer -pkg "$RUNNER_TEMP"/fpc-dmg/*.pkg -target /
+          hdiutil detach "$RUNNER_TEMP/fpc-dmg"
+          # FPC 3.2.2 and the linker of Xcode 15 and later: ld crashes on a Cocoa program
+          printf '%s\n' '' '#IFDEF DARWIN' '-k-ld_classic' '#ENDIF' | sudo tee -a /etc/fpc.cfg
+          which fpc
           fpc -iV
           fpc -iTP -iTO
           sw_vers
