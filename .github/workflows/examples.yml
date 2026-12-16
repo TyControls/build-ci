@@ -18,6 +18,9 @@ on:
         type: choice
         options: [linux, macos, all]
         default: all
+      patch:
+        description: A patch from this repository's patches/ folder to apply to TyControls first (trying a fix)
+        default: ''
       macos_fpc_options:
         description: Extra FPC options on macOS (the workaround for the Xcode linker)
         default: '-k-ld_classic'
@@ -30,6 +33,7 @@ env:
   BGRA_TAG: v11.6.6
   ONLY: ${{ inputs.only }}
   MACOS_FPC_OPTIONS: ${{ inputs.macos_fpc_options }}
+  PATCH: ${{ inputs.patch }}
 
 jobs:
   linux:
@@ -60,6 +64,12 @@ jobs:
           repository: TyControls/TyControls
           ref: ${{ inputs.ref }}
           path: ty
+
+      - name: Patch
+        if: inputs.patch != ''
+        run: |
+          git -C ty apply --ignore-whitespace --verbose "$GITHUB_WORKSPACE/ci/patches/$PATCH"
+          git -C ty status --short
 
       - name: System packages
         run: |
@@ -168,6 +178,12 @@ jobs:
           repository: TyControls/TyControls
           ref: ${{ inputs.ref }}
           path: ty
+
+      - name: Patch
+        if: inputs.patch != ''
+        run: |
+          git -C ty apply --ignore-whitespace --verbose "$GITHUB_WORKSPACE/ci/patches/$PATCH"
+          git -C ty status --short
 
       - name: Free Pascal
         run: |
