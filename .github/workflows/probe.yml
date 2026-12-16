@@ -1,0 +1,103 @@
+name: Probe
+
+# Builds one program for Linux (GTK2) and runs a script from probes/ against it on a virtual
+# screen with a window manager. The script drives the program with xdotool and takes
+# screenshots; they are uploaded as the artifact "probe". For looking into a report that
+# needs a real Linux desktop. Nothing is published from here.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: TyControls branch, tag or commit to build
+        default: main
+      program:
+        description: The example or tool to build (a name build-examples.py knows)
+        default: themebuilder
+      probe:
+        description: Script in this repository's probes/ folder
+        required: true
+      patch:
+        description: A patch from this repository's patches/ folder to apply to TyControls first (trying a fix)
+        default: ''
+
+permissions:
+  contents: read
+
+env:
+  LAZARUS_TAG: lazarus_4_4
+  BGRA_TAG: v11.6.6
+  ONLY: ${{ inputs.program }}
+  PROBE: ${{ inputs.probe }}
+  PATCH: ${{ inputs.patch }}
+
+jobs:
+  probe:
+    name: ${{ inputs.probe }} on ${{ inputs.program }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: ci
+
+      - uses: actions/checkout@v4
+        with:
+          repository: TyControls/TyControls
+          ref: ${{ inputs.ref }}
+          path: ty
+
+      - name: Patch
+        if: inputs.patch != ''
+        run: |
+          git -C ty apply --ignore-whitespace --verbose "$GITHUB_WORKSPACE/ci/patches/$PATCH"
+          git -C ty status --short
+
+      - name: System packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends fpc make binutils git xvfb xdotool \
+            imagemagick openbox fonts-noto-cjk libcups2-dev libfontconfig1-dev libgtk2.0-dev
+          fpc -iV
+
+      # the same key as the examples workflow: its Lazarus is reused
+      - name: Cache Lazarus
+        uses: actions/cache@v4
+        with:
+          path: ~/lazarus
+          key: lazarus-${{ env.LAZARUS_TAG }}-ubuntu-22.04-gtk2-v1
+
+      - name: Lazarus
+        run: bash ci/scripts/install-lazarus.sh "$HOME/lazarus"
+
+      - name: BGRABitmap
+        run: git clone --quiet --depth 1 --branch "$BGRA_TAG" https://github.com/bgrabitmap/bgrabitmap.git "$RUNNER_TEMP/bgrabitmap"
+
+      - name: Packages and the program
+        run: |
+          JOBS="$(nproc)" bash ci/scripts/ci-build.sh "$HOME/lazarus" \
+            "$RUNNER_TEMP/bgrabitmap/bgrabitmap/bgrabitmappack.lpk" ty x86_64 linux gtk2
+
+      - name: Probe
+        run: |
+          prog=$(find "$GITHUB_WORKSPACE/ty" -type f -name "$ONLY" -perm -u+x | head -1)
+          echo "program: $prog"
+          [ -n "$prog" ]
+          xvfb-run -a -s "-screen 0 1920x1200x24" \
+            bash "ci/probes/$PROBE" "$prog" "$RUNNER_TEMP/shots"
+
+      - name: Screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: probe
+          path: ${{ runner.temp }}/shots
+          if-no-files-found: warn
+
+      - name: Build logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs
+          path: ${{ runner.temp }}/build-logs
+          if-no-files-found: ignore
