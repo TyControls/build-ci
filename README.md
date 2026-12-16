@@ -5,32 +5,34 @@ The library's own repository carries no workflows; they live here.
 
 ## Example archives
 
-Every release has the examples and the theme builder as ready-to-run programs, one archive
-per platform:
+Every release has the examples and the theme builder as ready-to-run programs. Each platform
+gets two archives: `TyControls-<version>-examples-<platform>` with every example, and
+`TyControls-<version>-themebuilder-<platform>` with the theme builder alone, which is a tool
+people keep and should not need the examples for.
 
-| archive | built |
+| platform | built |
 |---|---|
-| `TyControls-<version>-examples-win64.7z`, `-win32.7z` | on the release machine (see below) |
+| `…-win64.7z`, `…-win32.7z` | on the release machine (see below) |
 | `…-linux-x86_64-gtk2.tar.xz`, `…-linux-x86_64-qt6.tar.xz` | here, `ubuntu-22.04` |
 | `…-linux-arm64-gtk2.tar.xz`, `…-linux-arm64-qt6.tar.xz` | here, `ubuntu-22.04-arm` |
 | `…-macos-arm64.tar.xz`, `…-macos-x86_64.tar.xz` | here, `macos-15`, `macos-15-intel` |
 
 `.github/workflows/examples.yml` checks out a TyControls branch, tag or commit, builds
 Lazarus 4.4 from source with FPC 3.2.2, builds every program, packs them, **starts every
-program once from the unpacked archive**, and uploads the archive with its `.sha256` as a
-workflow artifact. It also saves screenshots of a few programs while they are up
+program once from the unpacked archives**, and uploads each archive with its `.sha256` as a
+workflow artifact (`examples-…` and `themebuilder-…`). It also saves screenshots of a few programs while they are up
 (`screens-…` artifacts), so a person can look at what each build draws. It publishes nothing:
 the archives are attached to a release by hand.
 
 Run it from the Actions tab (*Example archives* → *Run workflow*) or with
 
     gh workflow run examples.yml -R TyControls/build-ci -f ref=v4.0.0-alpha1
-    gh run download <run id> -R TyControls/build-ci -p 'examples-*'
+    gh run download <run id> -R TyControls/build-ci -p 'examples-*' -p 'themebuilder-*'
 
 | input | meaning |
 |---|---|
 | `ref` | what to build from TyControls/TyControls (default `main`) |
-| `only` | a few examples instead of all, comma-separated: `demo,richedit` |
+| `only` | a few programs instead of all, comma-separated: `demo,richedit`; `themebuilder` for the theme builder's archive alone |
 | `targets` | `linux`, `macos` or `all` |
 | `patch` | a file in `patches/` to apply to TyControls first, for trying a fix on a platform only the runners have |
 | `macos_fpc_options` | extra FPC options on macOS; see below |
@@ -39,6 +41,8 @@ A full run takes about 15 minutes on Linux and 20 to 30 on macOS.
 
 ### What is in an archive
 
+- The theme builder's archive has the program at the top, next to `README.txt`; on macOS its
+  `.app` gets an icon made from `tools/themebuilder/icon/*-256.png`.
 - Linux: each program in a folder of its own with the files it reads. The Qt6 archives carry
   `lib/libQt6Pas.so.6`, built from the Lazarus sources, because Ubuntu 22.04/24.04 and
   Debian 12 do not package it; the programs have a run path to it. Qt 6 itself (6.2 or newer)
@@ -68,7 +72,8 @@ for the Windows archives; both take the TyControls checkout with `--tree`:
     python scripts/build-examples.py --tree <TyControls> --pcp <a private Lazarus config folder> \
         --lazbuild C:/lazarus/lazbuild.exe --cpu x86_64 --os win64 --jobs 8
     python scripts/pack-examples.py --tree <TyControls> --cpu x86_64 --os win64 --out <folder>
+    python scripts/pack-examples.py --tree <TyControls> --cpu x86_64 --os win64 --out <folder> --what themebuilder
 
-then unpack the `.7z` and run TyControls' `scripts\smoke-launch-examples.ps1 -HiddenDesktop
+then unpack each `.7z` and run TyControls' `scripts\smoke-launch-examples.ps1 -HiddenDesktop
 -Dirs <unpacked folder>` from PowerShell. `build-examples.py` always builds with a private
 config (`--pcp`) and `--skip-dependencies`, so it never touches the Lazarus the IDE uses.

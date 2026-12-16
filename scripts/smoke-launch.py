@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Start every program of an unpacked examples archive and check that it shows a window.
+"""Start every program of an unpacked archive (the examples, or the theme builder) and check
+that it shows a window.
 
 Linux, under xvfb-run:
     xvfb-run -a -s "-screen 0 1920x1200x24" python3 smoke-launch.py <unpacked archive folder>
@@ -24,41 +25,32 @@ import argparse, os, shutil, signal, subprocess, sys, tempfile, time
 
 
 def apps_below(root):
-    """macOS: the executable of every <group>/<name>/<x>.app."""
+    """macOS: the executable of every <x>.app below the folder, at any depth."""
     found = []
-    for group in sorted(os.listdir(root)):
-        gdir = os.path.join(root, group)
-        if not os.path.isdir(gdir):
-            continue
-        for name in sorted(os.listdir(gdir)):
-            pdir = os.path.join(gdir, name)
-            if not os.path.isdir(pdir):
-                continue
-            for app in sorted(os.listdir(pdir)):
-                if app.endswith('.app'):
-                    exe = os.path.join(pdir, app, 'Contents', 'MacOS', app[:-4])
-                    if os.path.isfile(exe):
-                        found.append(exe)
+    for dirpath, dirnames, _ in os.walk(root):
+        dirnames.sort()
+        for app in [d for d in dirnames if d.endswith('.app')]:
+            dirnames.remove(app)                  # nothing to look for inside a bundle
+            exe = os.path.join(dirpath, app, 'Contents', 'MacOS', app[:-4])
+            if os.path.isfile(exe):
+                found.append(exe)
     return found
 
 
 def programs_below(root):
-    """ELF executables two folders down: <group>/<name>/<program>."""
+    """ELF executables below the folder, at any depth: <group>/<name>/<program> in the examples
+    archive, <program> at the top of the theme builder's. The lib folder holds libraries."""
     found = []
-    for group in sorted(os.listdir(root)):
-        gdir = os.path.join(root, group)
-        if not os.path.isdir(gdir) or group == 'lib':
-            continue
-        for name in sorted(os.listdir(gdir)):
-            pdir = os.path.join(gdir, name)
-            if not os.path.isdir(pdir):
-                continue
-            for f in sorted(os.listdir(pdir)):
-                path = os.path.join(pdir, f)
-                if os.path.isfile(path) and os.access(path, os.X_OK):
-                    with open(path, 'rb') as h:
-                        if h.read(4) == b'\x7fELF':
-                            found.append(path)
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames.sort()
+        if dirpath == root and 'lib' in dirnames:
+            dirnames.remove('lib')
+        for f in sorted(filenames):
+            path = os.path.join(dirpath, f)
+            if os.path.isfile(path) and not os.path.islink(path) and os.access(path, os.X_OK):
+                with open(path, 'rb') as h:
+                    if h.read(4) == b'\x7fELF':
+                        found.append(path)
     return found
 
 
@@ -113,7 +105,7 @@ def end(proc):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('root', help='the unpacked archive folder (the one holding classic/, modern/, tools/)')
+    ap.add_argument('root', help='the unpacked archive folder (the one holding README.txt)')
     ap.add_argument('--timeout', type=int, default=30)
     ap.add_argument('--winlist', help='macOS: the compiled scripts/winlist.swift')
     ap.add_argument('--shots', help='folder for screenshots')

@@ -1,8 +1,9 @@
 name: Example archives
 
-# Builds the TyControls examples (and the theme builder) for the platforms that cannot be
-# built on the release machine, starts every program once, and uploads one archive per
-# platform as a workflow artifact. Nothing is published from here.
+# Builds the TyControls examples and the theme builder for the platforms that cannot be
+# built on the release machine, starts every program once, and uploads two archives per
+# platform as workflow artifacts: the examples, and the theme builder on its own. Nothing is
+# published from here.
 
 on:
   workflow_dispatch:
@@ -114,21 +115,32 @@ jobs:
         run: |
           bundle=""
           if [ "$WS" = qt6 ]; then bundle="--bundle-lib $HOME/lazarus/lcl/interfaces/qt6/cbindings/libQt6Pas.so.6"; fi
-          python3 ci/scripts/pack-examples.py --tree ty --cpu "$CPU" --os linux --ws "$WS" \
-            --out "$GITHUB_WORKSPACE/dist" $bundle ${ONLY:+--only "$ONLY"}
+          pack() {
+            python3 ci/scripts/pack-examples.py --tree ty --cpu "$CPU" --os linux --ws "$WS" \
+              --out "$GITHUB_WORKSPACE/dist" $bundle "$@"
+          }
+          # two archives: the examples, and the theme builder on its own
+          if [ "$ONLY" != themebuilder ]; then pack ${ONLY:+--only "$ONLY"}; fi
+          case ",$ONLY," in ,,|*,themebuilder,*) pack --what themebuilder ;; esac
+          ls -l dist
 
-      - name: Start every program from the unpacked archive
+      - name: Start every program from the unpacked archives
         run: |
           mkdir "$RUNNER_TEMP/x"
-          tar -xJf dist/*.tar.xz -C "$RUNNER_TEMP/x"
+          for a in dist/*.tar.xz; do tar -xJf "$a" -C "$RUNNER_TEMP/x"; done
           if [ "$WS" = qt6 ]; then
             # the copy in the archive must be the one that gets loaded
             sudo rm -f /usr/lib/*/libQt6Pas.so*
             sudo ldconfig
             export QT_QPA_PLATFORM=xcb
           fi
-          xvfb-run -a -s "-screen 0 1920x1200x24" \
-            python3 ci/scripts/smoke-launch.py --shots "$RUNNER_TEMP/shots" "$RUNNER_TEMP"/x/TyControls-*
+          rc=0
+          for d in "$RUNNER_TEMP"/x/TyControls-*; do
+            echo "== $(basename "$d")"
+            xvfb-run -a -s "-screen 0 1920x1200x24" \
+              python3 ci/scripts/smoke-launch.py --shots "$RUNNER_TEMP/shots" "$d" || rc=1
+          done
+          exit $rc
 
       - name: Screenshots
         if: always()
@@ -149,11 +161,16 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: examples-linux-${{ matrix.cpu }}-${{ matrix.ws }}
-          path: |
-            dist/*.tar.xz
-            dist/*.sha256
+          path: dist/*-examples-*
           compression-level: 0
-          if-no-files-found: error
+          if-no-files-found: warn
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: themebuilder-linux-${{ matrix.cpu }}-${{ matrix.ws }}
+          path: dist/*-themebuilder-*
+          compression-level: 0
+          if-no-files-found: warn
 
   macos:
     if: inputs.targets != 'linux'
@@ -223,13 +240,19 @@ jobs:
 
       - name: Pack
         run: |
-          python3 ci/scripts/pack-examples.py --tree ty --cpu "$CPU" --os darwin --ws cocoa \
-            --out "$GITHUB_WORKSPACE/dist" ${ONLY:+--only "$ONLY"}
+          pack() {
+            python3 ci/scripts/pack-examples.py --tree ty --cpu "$CPU" --os darwin --ws cocoa \
+              --out "$GITHUB_WORKSPACE/dist" "$@"
+          }
+          # two archives: the examples, and the theme builder on its own
+          if [ "$ONLY" != themebuilder ]; then pack ${ONLY:+--only "$ONLY"}; fi
+          case ",$ONLY," in ,,|*,themebuilder,*) pack --what themebuilder ;; esac
+          ls -l dist
 
-      - name: Start every app from the unpacked archive
+      - name: Start every app from the unpacked archives
         run: |
           mkdir "$RUNNER_TEMP/x"
-          tar -xJf dist/*.tar.xz -C "$RUNNER_TEMP/x"
+          for a in dist/*.tar.xz; do tar -xJf "$a" -C "$RUNNER_TEMP/x"; done
           # every bundle's seal must have survived the archive
           bad=0
           while IFS= read -r app; do
@@ -241,7 +264,15 @@ jobs:
           codesign -dv "$app" 2>&1 | head -8 || true
           ls -la "$app/Contents/MacOS" "$app/Contents/Resources"
           swiftc -O ci/scripts/winlist.swift -o "$RUNNER_TEMP/winlist"
-          python3 ci/scripts/smoke-launch.py --winlist "$RUNNER_TEMP/winlist" --shots "$RUNNER_TEMP/shots" "$RUNNER_TEMP"/x/TyControls-*
+          rc=0
+          for d in "$RUNNER_TEMP"/x/TyControls-*; do
+            echo "== $(basename "$d")"
+            python3 ci/scripts/smoke-launch.py --winlist "$RUNNER_TEMP/winlist" --shots "$RUNNER_TEMP/shots" "$d" || rc=1
+          done
+          # the theme builder's bundle: its Info.plist and whether it got an icon
+          tb=$(find "$RUNNER_TEMP/x" -name 'themebuilder.app' | head -1)
+          if [ -n "$tb" ]; then cat "$tb/Contents/Info.plist"; ls -la "$tb/Contents/Resources"; fi
+          exit $rc
 
       - name: Screenshots
         if: always()
@@ -262,8 +293,13 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: examples-macos-${{ matrix.cpu }}
-          path: |
-            dist/*.tar.xz
-            dist/*.sha256
+          path: dist/*-examples-*
           compression-level: 0
-          if-no-files-found: error
+          if-no-files-found: warn
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: themebuilder-macos-${{ matrix.cpu }}
+          path: dist/*-themebuilder-*
+          compression-level: 0
+          if-no-files-found: warn

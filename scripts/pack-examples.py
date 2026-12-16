@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Pack the built examples of one target into a release archive (#584).
+"""Pack the built examples of one target, or the theme builder, into a release archive (#584).
 
-The tree must already hold the examples built for the target (scripts/build-examples.py does
-that). For every example, and for the theme builder when it has been built for the target, this
-copies the program, strips its debug information, adds the files the program reads at run time,
-and writes one archive plus its .sha256 next to it:
+The tree must already hold the programs built for the target (scripts/build-examples.py does
+that). For every example this copies the program, strips its debug information, adds the files
+the program reads at run time, and writes one archive plus its .sha256 next to it:
 
     <out>/TyControls-<version>-examples-<platform>.7z        (Windows: solid LZMA2, needs 7z)
     <out>/TyControls-<version>-examples-<platform>.tar.xz    (Linux: programs 0755)
@@ -18,7 +17,12 @@ Inside, every program sits in a folder of its own, the same two levels as in the
       README.txt, COPYING.*.txt
       classic/<name>/<program>   + languages/, its assets, a copy of themes/ where it looks for one
       modern/<name>/<program>    + ...
-      tools/themebuilder/<program> + languages/
+
+The theme builder is a tool people keep, not an example they look at once, so it is an archive
+of its own (--what themebuilder), packed the same way, with the program at the top:
+
+    TyControls-<version>-themebuilder-<platform>/
+      README.txt, COPYING.*.txt, themebuilder[.exe] or themebuilder.app, languages/
 
 Run-time files are the git-tracked files of the example's folder minus source and build files,
 minus files the .lpi embeds as resources, minus subfolders that are projects of their own. A
@@ -27,7 +31,8 @@ folder beside the program.
 
 Usage:
   python scripts/pack-examples.py --cpu x86_64 --os win64
-  python scripts/pack-examples.py --cpu i386 --os win32 --only richedit,theming,themebuilder
+  python scripts/pack-examples.py --cpu i386 --os win32 --only richedit,theming
+  python scripts/pack-examples.py --cpu x86_64 --os win64 --what themebuilder
   python scripts/pack-examples.py --cpu x86_64 --os linux --ws gtk2 --out dist
 Exit code 1 (and the list of names) when an example has no built program for the target,
 unless --allow-missing is given; also non-zero on bad arguments or a tool that fails.
@@ -43,7 +48,7 @@ start a program without one.
 Standard library only. The Windows and Linux archives can be packed on any host; the macOS
 one needs a Mac (strip, codesign).
 """
-import argparse, glob, hashlib, os, re, shutil, stat, subprocess, sys, tarfile, time
+import argparse, glob, hashlib, os, re, shutil, stat, subprocess, sys, tarfile, tempfile, time
 import xml.etree.ElementTree as ET
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -74,9 +79,6 @@ FEATURED = [
     ('modern/music',
      'a music player with albums, a queue and the bundled WAV tracks',
      '音乐播放器：专辑、播放队列，自带几首 WAV 曲目'),
-    ('tools/themebuilder',
-     'the theme builder: edit a .tycss theme and watch the controls change as you type',
-     '主题编辑器：编辑 .tycss 主题，边改边看控件的效果'),
 ]
 
 
@@ -288,48 +290,92 @@ def find_7z(given):
     ])
 
 
-def readme(version, platform, cpu, target_os, ws, programs, bundled=()):
-    """README.txt: English, then Chinese. `programs` maps a project folder to its program's
-    path inside the archive; only the featured ones that are in the archive are listed."""
+def platform_notes(cpu, target_os, ws, bundled, tool=None):
+    """The sentences that depend on the platform, as (English, Chinese) pairs: 'where' (what
+    the archive was built for), 'start' (how to start a program) and 'sign' (what the system
+    says about an unsigned program, and what the program needs). `tool` is the program's file
+    name when the archive holds one program instead of many."""
+    one = tool is not None
     if target_os.startswith('win'):
         bits = '64' if target_os == 'win64' else '32'
-        where_en, where_zh = 'Windows (%s-bit)' % bits, 'Windows %s 位' % bits
-        start_en, start_zh = 'start a program by double-clicking it', '双击程序就能运行'
-        sign_en = ('The programs are not signed. The first time you start one, Windows SmartScreen '
-                   'may say "Windows protected your PC". Click "More info", then "Run anyway".')
-        sign_zh = ('程序没有数字签名。第一次运行时，Windows SmartScreen 可能提示'
-                   '“Windows 已保护你的电脑”，点“更多信息”，再点“仍要运行”。')
+        where = 'Windows (%s-bit)' % bits, 'Windows %s 位' % bits
+        start = (('start %s by double-clicking it' % tool, '双击 %s 就能运行' % tool) if one else
+                 ('start a program by double-clicking it', '双击程序就能运行'))
+        sign = ('%s not signed. The first time you start %s, Windows SmartScreen '
+                'may say "Windows protected your PC". Click "More info", then "Run anyway".'
+                % (('The program is', 'it') if one else ('The programs are', 'one')),
+                '程序没有数字签名。第一次运行时，Windows SmartScreen 可能提示'
+                '“Windows 已保护你的电脑”，点“更多信息”，再点“仍要运行”。')
     elif target_os == 'darwin':
         chip_en = 'Apple silicon' if cpu == 'aarch64' else 'Intel'
         chip_zh = 'Apple 芯片' if cpu == 'aarch64' else 'Intel 芯片'
-        where_en, where_zh = 'macOS (%s)' % chip_en, 'macOS（%s）' % chip_zh
-        start_en, start_zh = 'start an app by double-clicking it', '双击 app 就能运行'
-        sign_en = ('The apps are not signed by a registered developer, so macOS refuses the first '
-                   'start. Either open System Settings > Privacy & Security after that refusal and '
-                   'click "Open Anyway", or clear the download mark of the whole folder once in '
-                   'Terminal: xattr -dr com.apple.quarantine <the unpacked folder>')
-        sign_zh = ('这些 app 没有用注册开发者的证书签名，第一次打开会被 macOS 拦下。被拦之后到'
-                   '“系统设置 > 隐私与安全性”里点“仍要打开”；或者在终端里把整个文件夹的下载标记'
-                   '一次清掉：xattr -dr com.apple.quarantine <解压出来的文件夹>')
+        where = 'macOS (%s)' % chip_en, 'macOS（%s）' % chip_zh
+        if one:
+            start = 'start %s by double-clicking it' % tool, '双击 %s 就能运行' % tool
+            sign = ('The app is not signed by a registered developer, so macOS refuses the first '
+                    'start. Either open System Settings > Privacy & Security after that refusal and '
+                    'click "Open Anyway", or clear the download mark once in Terminal: '
+                    'xattr -dr com.apple.quarantine <the unpacked folder>',
+                    '这个 app 没有用注册开发者的证书签名，第一次打开会被 macOS 拦下。被拦之后到'
+                    '“系统设置 > 隐私与安全性”里点“仍要打开”；或者在终端里把下载标记清掉：'
+                    'xattr -dr com.apple.quarantine <解压出来的文件夹>')
+        else:
+            start = 'start an app by double-clicking it', '双击 app 就能运行'
+            sign = ('The apps are not signed by a registered developer, so macOS refuses the first '
+                    'start. Either open System Settings > Privacy & Security after that refusal and '
+                    'click "Open Anyway", or clear the download mark of the whole folder once in '
+                    'Terminal: xattr -dr com.apple.quarantine <the unpacked folder>',
+                    '这些 app 没有用注册开发者的证书签名，第一次打开会被 macOS 拦下。被拦之后到'
+                    '“系统设置 > 隐私与安全性”里点“仍要打开”；或者在终端里把整个文件夹的下载标记'
+                    '一次清掉：xattr -dr com.apple.quarantine <解压出来的文件夹>')
     else:
         lib = {'gtk2': 'GTK 2', 'qt5': 'Qt 5', 'qt6': 'Qt 6'}.get(ws, ws)
-        where_en, where_zh = 'Linux %s with %s' % (cpu, lib), 'Linux %s %s' % (cpu, lib)
-        start_en, start_zh = 'start a program from its folder', '在程序所在的文件夹里运行它'
+        where = 'Linux %s with %s' % (cpu, lib), 'Linux %s %s' % (cpu, lib)
+        start = (('run ./%s in the unpacked folder' % tool, '在解压出来的文件夹里运行 ./%s' % tool) if one
+                 else ('start a program from its folder', '在程序所在的文件夹里运行它'))
         pas_en = ' and libqt%spas' % ws[2:] if ws.startswith('qt') and not bundled else ''
         pas_zh = '和 libqt%spas' % ws[2:] if ws.startswith('qt') and not bundled else ''
-        sign_en = ('The programs are not signed. They need the %s libraries%s. If a program does '
-                   'not start, run it from a terminal to see which library is missing.' % (lib, pas_en))
+        if one:
+            sign_en = ('The program is not signed. It needs the %s libraries%s. If it does not '
+                       'start, run it from a terminal to see which library is missing.' % (lib, pas_en))
+        else:
+            sign_en = ('The programs are not signed. They need the %s libraries%s. If a program does '
+                       'not start, run it from a terminal to see which library is missing.' % (lib, pas_en))
         sign_zh = ('程序没有数字签名。运行前要装好 %s 的库%s。程序打不开时，在终端里运行它，'
                    '就能看到缺了哪个库。' % (lib, pas_zh))
         if bundled:
             names = ', '.join(bundled)
-            sign_en += (' The lib folder holds %s, the binding between the programs and %s; keep it '
+            sign_en += (' The lib folder holds %s, the binding between the program%s and %s; keep it '
                         'where it is. It is built, unchanged, from the Lazarus sources '
                         '(lcl/interfaces/%s/cbindings, https://gitlab.com/freepascal.org/lazarus/lazarus) '
-                        'and is under the LGPL 3 with a linking exception.' % (names, lib, ws))
+                        'and is under the LGPL 3 with a linking exception.'
+                        % (names, '' if one else 's', lib, ws))
             sign_zh += ('lib 文件夹里的 %s 是程序和 %s 之间的绑定库，请留在原处。它由 Lazarus 源码'
                         '（lcl/interfaces/%s/cbindings，https://gitlab.com/freepascal.org/lazarus/lazarus）'
                         '原样编译，许可证是带链接例外的 LGPL 3。' % (names, lib, ws))
+        sign = sign_en, sign_zh
+    return {'where': where, 'start': start, 'sign': sign}
+
+
+def _join_readme(en, zh, target_os):
+    lines = en + ['', '', '-' * 72, '', ''] + zh + ['']
+    eol = '\r\n' if target_os.startswith('win') else '\n'
+    return eol.join(lines)
+
+
+def _zh_gap(where_zh):
+    return ' ' if ord(where_zh[-1]) < 0x2E80 else ''    # "Linux x86_64 Qt 6 编译" / "64 位编译"
+
+
+REPO_URL = 'https://github.com/TyControls/TyControls'
+
+
+def readme(version, platform, cpu, target_os, ws, programs, bundled=(), other_archive=None):
+    """README.txt of the examples archive: English, then Chinese. `programs` maps a project
+    folder to its program's path inside the archive; only the featured ones that are in the
+    archive are listed. `other_archive` is the theme builder's archive for the same platform."""
+    n = platform_notes(cpu, target_os, ws, bundled)
+    (where_en, where_zh), (start_en, start_zh), (sign_en, sign_zh) = n['where'], n['start'], n['sign']
     picks = [(programs[rel], en, zh) for rel, en, zh in FEATURED if rel in programs]
     en = ['TyControls %s examples for %s' % (version, where_en), '']
     en += _wrap('These are the example programs of TyControls %s, built for %s and ready to run. '
@@ -349,12 +395,14 @@ def readme(version, platform, cpu, target_os, ws, programs, bundled=()):
             en += ['  ' + path] + ['      ' + l for l in _wrap(line, 72)]
         en += ['']
     en += _wrap('The programs show Chinese on a Chinese system and English everywhere else.') + ['']
-    en += ['Source code and documentation: https://github.com/TyControls/TyControls']
+    if other_archive:
+        en += _wrap('The theme builder, the tool for writing .tycss themes, is a download of its '
+                    'own on the same release page:') + ['  ' + other_archive, '']
+    en += ['Source code and documentation: ' + REPO_URL]
     zh = ['TyControls %s 示例程序（%s）' % (version, where_zh), '']
-    gap = ' ' if ord(where_zh[-1]) < 0x2E80 else ''    # "Linux x86_64 Qt 6 编译" / "64 位编译"
     zh += _wrap('这是 TyControls %s 的示例程序，已经为 %s%s编译好，可以直接运行。'
                 'TyControls 是给 Lazarus 和 Free Pascal 用的一套带主题的控件库，'
-                '每个程序演示其中一部分。' % (version, where_zh, gap)) + ['']
+                '每个程序演示其中一部分。' % (version, where_zh, _zh_gap(where_zh))) + ['']
     if target_os == 'darwin':
         zh += _wrap('不用安装：把压缩包解到任意位置，%s。每个 app 运行时要读的文件'
                     '（languages、themes、assets 等）都在它自己里面。' % start_zh) + ['']
@@ -368,10 +416,60 @@ def readme(version, platform, cpu, target_os, ws, programs, bundled=()):
             zh += ['  ' + path] + ['      ' + l for l in _wrap(line, 72)]
         zh += ['']
     zh += ['系统语言是中文时界面显示中文，其他情况显示英文。', '']
-    zh += ['源码和文档：https://github.com/TyControls/TyControls']
-    lines = en + ['', '', '-' * 72, '', ''] + zh + ['']
-    eol = '\r\n' if target_os.startswith('win') else '\n'
-    return eol.join(lines)
+    if other_archive:
+        zh += ['主题编辑器（写 .tycss 主题的工具）在同一个发布页上单独下载：', '  ' + other_archive, '']
+    zh += ['源码和文档：' + REPO_URL]
+    return _join_readme(en, zh, target_os)
+
+
+def readme_themebuilder(version, cpu, target_os, ws, tool, bundled=(), other_archive=None):
+    """README.txt of the theme builder's archive. `tool` is what the reader starts
+    (themebuilder.exe, themebuilder.app, themebuilder); `other_archive` the examples archive."""
+    n = platform_notes(cpu, target_os, ws, bundled, tool)
+    (where_en, where_zh), (start_en, start_zh), (sign_en, sign_zh) = n['where'], n['start'], n['sign']
+    en = ['TyControls %s theme builder for %s' % (version, where_en), '']
+    en += _wrap('This is the theme builder of TyControls %s, built for %s and ready to run. '
+                'TyControls is a library of themed controls for Lazarus and Free Pascal, and the '
+                'theme builder is the tool for writing its .tycss themes: the theme is on the '
+                'left, and the preview on the right follows as you type. It can also have a '
+                'language model draft or change a theme.' % (version, where_en)) + ['']
+    if target_os == 'darwin':
+        en += _wrap('Nothing needs to be installed: unpack the archive anywhere and %s. The app '
+                    'carries the files it reads inside.' % start_en) + ['']
+    else:
+        en += _wrap('Nothing needs to be installed: unpack the archive anywhere and %s. Keep the '
+                    'languages folder next to the program: the Chinese interface is read from '
+                    'it.' % start_en) + ['']
+    en += _wrap(sign_en) + ['']
+    if target_os == 'linux':
+        en += _wrap('Drafting with a language model needs libcurl (libcurl.so.4), which desktop '
+                    'systems usually have; everything else works without it.') + ['']
+    en += _wrap('The interface is Chinese on a Chinese system and English everywhere else.') + ['']
+    en += ['How to use it: %s/blob/main/docs/themebuilder.en.md' % REPO_URL, '']
+    if other_archive:
+        en += ['The example programs of this release are a separate download:', '  ' + other_archive, '']
+    en += ['Source code and documentation: ' + REPO_URL]
+    zh = ['TyControls %s 主题编辑器（%s）' % (version, where_zh), '']
+    zh += _wrap('这是 TyControls %s 的主题编辑器，已经为 %s%s编译好，可以直接运行。'
+                'TyControls 是给 Lazarus 和 Free Pascal 用的一套带主题的控件库，'
+                '主题编辑器是给它写 .tycss 主题的工具：左边写主题，右边的预览跟着变；'
+                '也可以接大模型来起草或修改主题。' % (version, where_zh, _zh_gap(where_zh))) + ['']
+    if target_os == 'darwin':
+        zh += _wrap('不用安装：把压缩包解到任意位置，%s。app 运行时要读的文件都在它自己里面。'
+                    % start_zh) + ['']
+    else:
+        zh += _wrap('不用安装：把压缩包解到任意位置，%s。languages 文件夹要和程序放在一起，'
+                    '中文界面从里面读。' % start_zh) + ['']
+    zh += _wrap(sign_zh) + ['']
+    if target_os == 'linux':
+        zh += _wrap('用大模型起草主题要用到 libcurl（libcurl.so.4），桌面系统一般都有；'
+                    '没有它，其余功能照常。') + ['']
+    zh += ['系统语言是中文时界面显示中文，其他情况显示英文。', '']
+    zh += ['用法：%s/blob/main/docs/themebuilder.md' % REPO_URL, '']
+    if other_archive:
+        zh += ['这一版的示例程序另外下载：', '  ' + other_archive, '']
+    zh += ['源码和文档：' + REPO_URL]
+    return _join_readme(en, zh, target_os)
 
 
 def _width(text):
@@ -458,7 +556,7 @@ INFO_PLIST = '''<?xml version="1.0" encoding="UTF-8"?>
   <key>CFBundleDevelopmentRegion</key><string>en</string>
   <key>CFBundleExecutable</key><string>%(exe)s</string>
   <key>CFBundleName</key><string>%(exe)s</string>
-  <key>CFBundleIdentifier</key><string>%(ident)s</string>
+%(icon)s  <key>CFBundleIdentifier</key><string>%(ident)s</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleSignature</key><string>????</string>
@@ -471,14 +569,45 @@ INFO_PLIST = '''<?xml version="1.0" encoding="UTF-8"?>
 '''
 
 
-def write_bundle_info(app_dir, exe_name, rel, version):
-    """Contents/Info.plist and PkgInfo of an .app whose executable is already in place."""
-    ident = 'io.github.tycontrols.examples.' + re.sub(r'[^A-Za-z0-9]+', '-', rel).strip('-').lower()
+def write_bundle_info(app_dir, exe_name, rel, version, icon=None):
+    """Contents/Info.plist and PkgInfo of an .app whose executable is already in place. `icon`
+    names an .icns in Contents/Resources."""
+    if rel.startswith('tools/'):
+        ident = 'io.github.tycontrols.' + re.sub(r'[^A-Za-z0-9]+', '-', rel[len('tools/'):]).strip('-').lower()
+    else:
+        ident = 'io.github.tycontrols.examples.' + re.sub(r'[^A-Za-z0-9]+', '-', rel).strip('-').lower()
+    icon_line = '  <key>CFBundleIconFile</key><string>%s</string>\n' % icon if icon else ''
     contents = os.path.join(app_dir, 'Contents')
     with open(os.path.join(contents, 'Info.plist'), 'w', encoding='utf-8', newline='\n') as h:
-        h.write(INFO_PLIST % {'exe': exe_name, 'ident': ident, 'version': version})
+        h.write(INFO_PLIST % {'exe': exe_name, 'ident': ident, 'version': version, 'icon': icon_line})
     with open(os.path.join(contents, 'PkgInfo'), 'w', newline='\n') as h:
         h.write('APPL????')
+
+
+def make_icns(png, icns):
+    """An .icns from one square PNG, with the tools every Mac has (sips, iconutil). False when
+    they refuse; the bundle then goes without an icon."""
+    work = tempfile.mkdtemp()
+    iconset = os.path.join(work, 'app.iconset')
+    os.makedirs(iconset)
+    try:
+        for size, name in ((16, 'icon_16x16'), (32, 'icon_16x16@2x'), (32, 'icon_32x32'),
+                           (64, 'icon_32x32@2x'), (128, 'icon_128x128'), (256, 'icon_128x128@2x'),
+                           (256, 'icon_256x256')):
+            r = subprocess.run(['sips', '-z', str(size), str(size), png, '--out',
+                                os.path.join(iconset, name + '.png')], capture_output=True)
+            if r.returncode != 0:
+                sys.stderr.write(r.stderr.decode('utf-8', 'replace'))
+                return False
+        r = subprocess.run(['iconutil', '-c', 'icns', iconset, '-o', icns], capture_output=True)
+        if r.returncode != 0:
+            sys.stderr.write(r.stderr.decode('utf-8', 'replace'))
+        return r.returncode == 0 and os.path.isfile(icns)
+    except OSError as e:
+        sys.stderr.write('make_icns: %s\n' % e)
+        return False
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
 
 
 STRIP_FORMS = set()      # the strip options that worked, for the summary
@@ -517,6 +646,8 @@ def sign_bundle(app_dir, exe_path):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description='Pack the built examples of one target into an archive.')
+    ap.add_argument('--what', choices=['examples', 'themebuilder'], default='examples',
+                    help='examples (default): every example; themebuilder: the theme builder, an archive of its own')
     ap.add_argument('--cpu', required=True, help='FPC target CPU: x86_64, i386, aarch64')
     ap.add_argument('--os', required=True, dest='target_os', help='FPC target OS: win64, win32, linux, darwin')
     ap.add_argument('--ws', help='LCL widgetset (linux: gtk2, qt6); names the platform only')
@@ -540,9 +671,12 @@ def main(argv=None):
     if is_darwin and sys.platform != 'darwin':
         raise SystemExit('pack-examples: the macOS archive is packed on a Mac (strip, codesign)')
     version = read_version(tree)
-    root_name = 'TyControls-%s-examples-%s' % (version, platform)
+    is_tool = a.what == 'themebuilder'
     is_windows = a.target_os.startswith('win')
-    archive = os.path.join(os.path.abspath(a.out), root_name + ('.7z' if is_windows else '.tar.xz'))
+    ext = '.7z' if is_windows else '.tar.xz'
+    root_name = 'TyControls-%s-%s-%s' % (version, a.what, platform)
+    other_archive = 'TyControls-%s-%s-%s%s' % (version, 'examples' if is_tool else 'themebuilder', platform, ext)
+    archive = os.path.join(os.path.abspath(a.out), root_name + ext)
 
     strip = None if a.no_strip else find_strip(a.strip)
     if not a.no_strip and not strip:
@@ -551,14 +685,22 @@ def main(argv=None):
     if is_windows and not sevenzip:
         raise SystemExit('pack-examples: no 7z found; pass --7z <path>')
 
-    projects = find_projects(tree, a.only)
+    if is_tool:
+        projects = [p for p in find_projects(tree) if p.is_tool]
+    else:
+        # the theme builder has its own archive; a name of it in --only is the caller's
+        # one list for both archives, not a mistake
+        tools = {x for p in find_projects(tree) if p.is_tool for x in (p.name, p.rel)}
+        only = ','.join(w for w in (a.only or '').split(',') if w.strip().strip('/') not in tools)
+        if a.only and not only.strip(','):
+            print('nothing to pack: --only names no example')
+            return 1
+        projects = [p for p in find_projects(tree, only or None) if not p.is_tool]
     built, missing = [], []
     for p in projects:
         exe = program_path(p, a.cpu, a.target_os)
         if os.path.isfile(exe):
             built.append((p, exe))
-        elif p.is_tool:
-            print('note: %s has not been built for %s-%s, left out' % (p.rel, a.cpu, a.target_os))
         else:
             missing.append((p, exe))
     if missing:
@@ -566,15 +708,14 @@ def main(argv=None):
         for p, exe in missing:
             print('  %-24s (expected %s)' % (p.rel, os.path.relpath(exe, tree)))
         if not a.allow_missing:
-            print('%d of %d examples missing; build them or pass --allow-missing' %
-                  (len(missing), len([p for p in projects if not p.is_tool])))
+            print('%d of %d missing; build them or pass --allow-missing' % (len(missing), len(projects)))
             return 1
     if not built:
         print('nothing to pack')
         return 1
 
     os.makedirs(a.out, exist_ok=True)
-    staging_parent = os.path.join(os.path.abspath(a.out), '.staging-' + platform)
+    staging_parent = os.path.join(os.path.abspath(a.out), '.staging-%s-%s' % (a.what, platform))
     if os.path.exists(staging_parent):
         shutil.rmtree(staging_parent)
     staging = os.path.join(staging_parent, root_name)
@@ -585,7 +726,8 @@ def main(argv=None):
     size_built = size_stripped = 0
     programs, readme_programs = [], {}
     for p, exe in built:
-        dest_dir = os.path.join(staging, *p.rel.split('/'))
+        # the theme builder sits at the top of its archive
+        dest_dir = staging if is_tool else os.path.join(staging, *p.rel.split('/'))
         app_dir = None
         if is_darwin:
             # <program>.app/Contents/MacOS/<program>; the run-time files in Contents/Resources
@@ -605,7 +747,8 @@ def main(argv=None):
             os.chmod(dest, os.stat(dest).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
         size_stripped += os.path.getsize(dest)
         programs.append(dest)
-        readme_programs[p.rel] = p.rel + '/' + os.path.basename(exe) + ('.app' if is_darwin else '')
+        shown = os.path.basename(exe) + ('.app' if is_darwin else '')
+        readme_programs[p.rel] = shown if is_tool else p.rel + '/' + shown
         files, wants_themes = runtime_files(p, tree, tracked)
         for f in files:
             d = os.path.join(dest_dir, *f.split('/'))
@@ -621,8 +764,15 @@ def main(argv=None):
             # the programs look next to the executable: one link there for each file and folder
             for name in sorted(os.listdir(dest_dir)):
                 os.symlink('../Resources/' + name, os.path.join(exe_dir, name))
-            write_bundle_info(app_dir, os.path.basename(exe), p.rel, version)
-            signed = '  signed: ' + sign_bundle(app_dir, dest)
+            icon = None
+            pngs = sorted(glob.glob(os.path.join(p.dir, 'icon', '*-256.png')))
+            if pngs:
+                icon = os.path.basename(exe)
+                if not make_icns(pngs[0], os.path.join(dest_dir, icon + '.icns')):
+                    print('note: %s: no icon (sips / iconutil refused)' % p.rel)
+                    icon = None
+            write_bundle_info(app_dir, os.path.basename(exe), p.rel, version, icon)
+            signed = '%s  signed: %s' % ('  icon' if icon else '', sign_bundle(app_dir, dest))
         print('%-24s %-22s %6.1f MB  %3d file(s)%s%s' % (
             p.rel, os.path.basename(exe), os.path.getsize(dest) / 1e6, len(files),
             '  + themes/' if wants_themes else '', signed))
@@ -656,7 +806,12 @@ def main(argv=None):
     for lic in sorted(glob.glob(os.path.join(tree, 'COPYING*'))):
         shutil.copy2(lic, os.path.join(staging, os.path.basename(lic)))
     with open(os.path.join(staging, 'README.txt'), 'wb') as h:
-        h.write(readme(version, platform, a.cpu, a.target_os, a.ws, readme_programs, bundled).encode('utf-8'))
+        if is_tool:
+            text = readme_themebuilder(version, a.cpu, a.target_os, a.ws,
+                                       next(iter(readme_programs.values())), bundled, other_archive)
+        else:
+            text = readme(version, platform, a.cpu, a.target_os, a.ws, readme_programs, bundled, other_archive)
+        h.write(text.encode('utf-8'))
 
     t0 = time.time()
     if is_windows:
