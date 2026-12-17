@@ -19,6 +19,14 @@ on:
       what:
         description: themebuilder or examples
         default: themebuilder
+      targets:
+        description: Where
+        type: choice
+        options: [linux, macos]
+        default: linux
+      apps:
+        description: macOS, probes that start several programs - their names, separated by spaces
+        default: ''
 
 permissions:
   contents: read
@@ -26,6 +34,7 @@ permissions:
 
 jobs:
   probe:
+    if: inputs.targets == 'linux'
     name: ${{ inputs.probe }} ${{ matrix.ws }}
     runs-on: ubuntu-22.04
     timeout-minutes: 20
@@ -75,5 +84,49 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: probe-${{ matrix.ws }}
+          path: ${{ runner.temp }}/out
+          if-no-files-found: warn
+
+  macos:
+    if: inputs.targets == 'macos'
+    name: ${{ inputs.probe }} macos ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-15,       cpu: aarch64, name: arm64 }
+          - { runner: macos-15-intel, cpu: x86_64,  name: x86_64 }
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE: ${{ inputs.release }}
+      RUN: ${{ inputs.run }}
+      WHAT: ${{ inputs.what }}
+      PROBE: ${{ inputs.probe }}
+      APPS: ${{ inputs.apps }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: ci
+
+      - name: The archive
+        run: |
+          mkdir dl x
+          if [ -n "$RELEASE" ]; then
+            gh release download "$RELEASE" -R TyControls/TyControls -D dl -p "*-$WHAT-macos-${{ matrix.name }}.tar.xz"
+          else
+            gh run download "$RUN" -R TyControls/build-ci -D dl -n "$WHAT-macos-${{ matrix.cpu }}"
+          fi
+          tar -xJf dl/*.tar.xz -C x
+
+      - name: Probe
+        run: bash "ci/probes/$PROBE" "$(echo "$PWD"/x/*)" "$RUNNER_TEMP/out"
+
+      - name: Results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: probe-macos-${{ matrix.name }}
           path: ${{ runner.temp }}/out
           if-no-files-found: warn
