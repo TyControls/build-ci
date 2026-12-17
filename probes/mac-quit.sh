@@ -31,6 +31,8 @@ for name in ${APPS:-demo admin button}; do
         osascript -e "tell application \"System Events\" to tell (first process whose unix id is $pid) to get {frontmost, name of every menu bar item of menu bar 1}" 2>&1
         osascript -e "tell application \"System Events\" to tell (first process whose unix id is $pid) to get name of every menu item of menu 1 of menu bar item 2 of menu bar 1" 2>&1
         screencapture -x "$out/$name-start.png"
+        # open the application menu, to see it
+        "$d" click 60 12; sleep 1; screencapture -x "$out/$name-menu.png"; "$d" key 53; sleep 1
         kill "$pid"; sleep 2; continue ;;
       red)  "$d" click "$(echo "$x + 14" | bc)" "$(echo "$y + 16" | bc)" ;;
       cmdq) "$d" key 12 cmd ;;
