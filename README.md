@@ -41,8 +41,10 @@ A full run takes about 15 minutes on Linux and 20 to 30 on macOS.
 
 ### What is in an archive
 
-- The theme builder's archive has the program at the top, next to `README.txt`; on macOS its
-  `.app` gets an icon made from `tools/themebuilder/icon/*-256.png`.
+- The theme builder's archive has the program at the top, next to `README.txt`. On macOS it is
+  `Theme Builder.app`, with an icon made from the PNGs in `tools/themebuilder/icon/`. On Linux
+  there is `add-to-menu.sh` (from `files/` here), which writes a desktop entry for the user's
+  applications menu; the window itself has its icon from the program's resources.
 - Linux: each program in a folder of its own with the files it reads. The Qt6 archives carry
   `lib/libQt6Pas.so.6`, built from the Lazarus sources, because Ubuntu 22.04/24.04 and
   Debian 12 do not package it; the programs have a run path to it. Qt 6 itself (6.2 or newer)
@@ -63,6 +65,13 @@ A full run takes about 15 minutes on Linux and 20 to 30 on macOS.
 - **`macos-15-intel`** is the last Intel image GitHub offers; it goes away in 2027.
 - The start check proves that a program starts and shows a window. A program that falls back
   quietly when a run-time file is missing still passes; the screenshots are for that.
+
+## Probes
+
+`probes/` has scripts that look at one thing on a real Linux desktop (Xvfb, a window manager,
+xdotool, screenshots). `probe.yml` builds a program first, with a `patch` if wanted, and runs a
+script against it; `probe-archive.yml` takes an archive that is already built, from a release
+(`-f release=v4.0.0-alpha1`) or from a run of *Example archives* (`-f run=<run id>`).
 
 ## The scripts
 

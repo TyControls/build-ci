@@ -270,8 +270,12 @@ jobs:
             python3 ci/scripts/smoke-launch.py --winlist "$RUNNER_TEMP/winlist" --shots "$RUNNER_TEMP/shots" "$d" || rc=1
           done
           # the theme builder's bundle: its Info.plist and whether it got an icon
-          tb=$(find "$RUNNER_TEMP/x" -name 'themebuilder.app' | head -1)
-          if [ -n "$tb" ]; then cat "$tb/Contents/Info.plist"; ls -la "$tb/Contents/Resources"; fi
+          tb=$(find "$RUNNER_TEMP/x" -name 'Theme Builder.app' | head -1)
+          if [ -n "$tb" ]; then
+            cat "$tb/Contents/Info.plist"; ls -la "$tb/Contents/Resources"
+            iconutil -c iconset "$tb/Contents/Resources/themebuilder.icns" -o "$RUNNER_TEMP/tb.iconset"
+            sips -g pixelWidth "$RUNNER_TEMP"/tb.iconset/*.png
+          fi
           exit $rc
 
       - name: Screenshots

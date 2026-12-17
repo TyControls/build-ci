@@ -21,7 +21,7 @@ what the build draws.
 What this does not catch: anything after the first window. A program that falls back quietly
 when a run-time file is missing still passes.
 """
-import argparse, os, shutil, signal, subprocess, sys, tempfile, time
+import argparse, os, plistlib, shutil, signal, subprocess, sys, tempfile, time
 
 
 def apps_below(root):
@@ -31,7 +31,9 @@ def apps_below(root):
         dirnames.sort()
         for app in [d for d in dirnames if d.endswith('.app')]:
             dirnames.remove(app)                  # nothing to look for inside a bundle
-            exe = os.path.join(dirpath, app, 'Contents', 'MacOS', app[:-4])
+            contents = os.path.join(dirpath, app, 'Contents')
+            with open(os.path.join(contents, 'Info.plist'), 'rb') as h:
+                exe = os.path.join(contents, 'MacOS', plistlib.load(h)['CFBundleExecutable'])
             if os.path.isfile(exe):
                 found.append(exe)
     return found

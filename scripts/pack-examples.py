@@ -22,7 +22,9 @@ The theme builder is a tool people keep, not an example they look at once, so it
 of its own (--what themebuilder), packed the same way, with the program at the top:
 
     TyControls-<version>-themebuilder-<platform>/
-      README.txt, COPYING.*.txt, themebuilder[.exe] or themebuilder.app, languages/
+      README.txt, COPYING.*.txt, languages/ and themebuilder[.exe]; on Linux also
+      themebuilder.png and add-to-menu.sh, which adds a menu entry with that icon; on macOS
+      the one thing is "Theme Builder.app"
 
 Run-time files are the git-tracked files of the example's folder minus source and build files,
 minus files the .lpi embeds as resources, minus subfolders that are projects of their own. A
@@ -52,6 +54,9 @@ import argparse, glob, hashlib, os, re, shutil, stat, subprocess, sys, tarfile, 
 import xml.etree.ElementTree as ET
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+MENU_SCRIPT = 'add-to-menu.sh'            # Linux, theme builder: files/themebuilder-add-to-menu.sh
+FILES = os.path.join(REPO, 'files')       # files of this repository that go into an archive
+TOOL_TITLE = 'Theme Builder'              # what the menu bar, the Dock and the Finder say
 
 # Files that are only needed to build an example, never to run one.
 BUILD_ONLY_EXT = {
@@ -424,7 +429,7 @@ def readme(version, platform, cpu, target_os, ws, programs, bundled=(), other_ar
 
 def readme_themebuilder(version, cpu, target_os, ws, tool, bundled=(), other_archive=None):
     """README.txt of the theme builder's archive. `tool` is what the reader starts
-    (themebuilder.exe, themebuilder.app, themebuilder); `other_archive` the examples archive."""
+    (themebuilder.exe, Theme Builder.app, themebuilder); `other_archive` the examples archive."""
     n = platform_notes(cpu, target_os, ws, bundled, tool)
     (where_en, where_zh), (start_en, start_zh), (sign_en, sign_zh) = n['where'], n['start'], n['sign']
     en = ['TyControls %s theme builder for %s' % (version, where_en), '']
@@ -442,6 +447,10 @@ def readme_themebuilder(version, cpu, target_os, ws, tool, bundled=(), other_arc
                     'it.' % start_en) + ['']
     en += _wrap(sign_en) + ['']
     if target_os == 'linux':
+        en += _wrap('To have it in your applications menu, with its icon, run ./%s once in the '
+                    'unpacked folder. It adds a menu entry for your user only; run it again after '
+                    'moving the folder, and ./%s --remove takes the entry out.'
+                    % (MENU_SCRIPT, MENU_SCRIPT)) + ['']
         en += _wrap('Drafting with a language model needs libcurl (libcurl.so.4), which desktop '
                     'systems usually have; everything else works without it.') + ['']
     en += _wrap('The interface is Chinese on a Chinese system and English everywhere else.') + ['']
@@ -462,6 +471,9 @@ def readme_themebuilder(version, cpu, target_os, ws, tool, bundled=(), other_arc
                     '中文界面从里面读。' % start_zh) + ['']
     zh += _wrap(sign_zh) + ['']
     if target_os == 'linux':
+        zh += _wrap('想在应用菜单里看到它（带图标），在解压出来的文件夹里运行一次 ./%s。'
+                    '它只给当前用户加一个菜单项；文件夹挪了位置就再运行一次，'
+                    './%s --remove 去掉菜单项。' % (MENU_SCRIPT, MENU_SCRIPT)) + ['']
         zh += _wrap('用大模型起草主题要用到 libcurl（libcurl.so.4），桌面系统一般都有；'
                     '没有它，其余功能照常。') + ['']
     zh += ['系统语言是中文时界面显示中文，其他情况显示英文。', '']
@@ -518,7 +530,7 @@ def make_7z(sevenzip, staging_parent, root_name, archive):
 
 
 def make_tar_xz(staging_parent, root_name, archive, programs):
-    """A .tar.xz whose modes do not depend on the host: directories and programs 0755, every
+    """A .tar.xz whose modes do not depend on the host: directories, programs and scripts 0755, every
     other file 0644, owner root. Works the same when run on Windows."""
     if os.path.exists(archive):
         os.remove(archive)
@@ -555,7 +567,8 @@ INFO_PLIST = '''<?xml version="1.0" encoding="UTF-8"?>
 <dict>
   <key>CFBundleDevelopmentRegion</key><string>en</string>
   <key>CFBundleExecutable</key><string>%(exe)s</string>
-  <key>CFBundleName</key><string>%(exe)s</string>
+  <key>CFBundleName</key><string>%(title)s</string>
+  <key>CFBundleDisplayName</key><string>%(title)s</string>
 %(icon)s  <key>CFBundleIdentifier</key><string>%(ident)s</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>CFBundlePackageType</key><string>APPL</string>
@@ -569,9 +582,10 @@ INFO_PLIST = '''<?xml version="1.0" encoding="UTF-8"?>
 '''
 
 
-def write_bundle_info(app_dir, exe_name, rel, version, icon=None):
+def write_bundle_info(app_dir, exe_name, rel, version, icon=None, title=None):
     """Contents/Info.plist and PkgInfo of an .app whose executable is already in place. `icon`
-    names an .icns in Contents/Resources."""
+    names an .icns in Contents/Resources; `title` is the name people see (default: the
+    program's)."""
     if rel.startswith('tools/'):
         ident = 'io.github.tycontrols.' + re.sub(r'[^A-Za-z0-9]+', '-', rel[len('tools/'):]).strip('-').lower()
     else:
@@ -579,21 +593,38 @@ def write_bundle_info(app_dir, exe_name, rel, version, icon=None):
     icon_line = '  <key>CFBundleIconFile</key><string>%s</string>\n' % icon if icon else ''
     contents = os.path.join(app_dir, 'Contents')
     with open(os.path.join(contents, 'Info.plist'), 'w', encoding='utf-8', newline='\n') as h:
-        h.write(INFO_PLIST % {'exe': exe_name, 'ident': ident, 'version': version, 'icon': icon_line})
+        h.write(INFO_PLIST % {'exe': exe_name, 'title': title or exe_name, 'ident': ident, 'version': version, 'icon': icon_line})
     with open(os.path.join(contents, 'PkgInfo'), 'w', newline='\n') as h:
         h.write('APPL????')
 
 
-def make_icns(png, icns):
-    """An .icns from one square PNG, with the tools every Mac has (sips, iconutil). False when
-    they refuse; the bundle then goes without an icon."""
+def icon_pngs(project):
+    """{size: path} of the pictures <project>/icon/<name>-<size>.png."""
+    found = {}
+    for path in glob.glob(os.path.join(project.dir, 'icon', '*.png')):
+        m = re.search(r'-(\d+)\.png$', path)
+        if m:
+            found[int(m.group(1))] = path
+    return found
+
+
+def make_icns(pngs, icns):
+    """An .icns from square PNGs ({size: path}), with the tools every Mac has (sips, iconutil).
+    Each size of the set comes from the smallest picture that is at least as big; a size above
+    the biggest picture is left out, not scaled up. False when the tools refuse; the bundle
+    then goes without an icon."""
     work = tempfile.mkdtemp()
     iconset = os.path.join(work, 'app.iconset')
     os.makedirs(iconset)
     try:
         for size, name in ((16, 'icon_16x16'), (32, 'icon_16x16@2x'), (32, 'icon_32x32'),
                            (64, 'icon_32x32@2x'), (128, 'icon_128x128'), (256, 'icon_128x128@2x'),
-                           (256, 'icon_256x256')):
+                           (256, 'icon_256x256'), (512, 'icon_256x256@2x'), (512, 'icon_512x512'),
+                           (1024, 'icon_512x512@2x')):
+            big_enough = [s for s in pngs if s >= size]
+            if not big_enough:
+                continue
+            png = pngs[min(big_enough)]
             r = subprocess.run(['sips', '-z', str(size), str(size), png, '--out',
                                 os.path.join(iconset, name + '.png')], capture_output=True)
             if r.returncode != 0:
@@ -731,7 +762,7 @@ def main(argv=None):
         app_dir = None
         if is_darwin:
             # <program>.app/Contents/MacOS/<program>; the run-time files in Contents/Resources
-            app_dir = os.path.join(dest_dir, os.path.basename(exe) + '.app')
+            app_dir = os.path.join(dest_dir, (TOOL_TITLE if is_tool else os.path.basename(exe)) + '.app')
             exe_dir = os.path.join(app_dir, 'Contents', 'MacOS')
             dest_dir = os.path.join(app_dir, 'Contents', 'Resources')
             os.makedirs(exe_dir)
@@ -747,7 +778,7 @@ def main(argv=None):
             os.chmod(dest, os.stat(dest).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
         size_stripped += os.path.getsize(dest)
         programs.append(dest)
-        shown = os.path.basename(exe) + ('.app' if is_darwin else '')
+        shown = os.path.basename(app_dir) if is_darwin else os.path.basename(exe)
         readme_programs[p.rel] = shown if is_tool else p.rel + '/' + shown
         files, wants_themes = runtime_files(p, tree, tracked)
         for f in files:
@@ -765,17 +796,27 @@ def main(argv=None):
             for name in sorted(os.listdir(dest_dir)):
                 os.symlink('../Resources/' + name, os.path.join(exe_dir, name))
             icon = None
-            pngs = sorted(glob.glob(os.path.join(p.dir, 'icon', '*-256.png')))
+            pngs = icon_pngs(p)
             if pngs:
                 icon = os.path.basename(exe)
-                if not make_icns(pngs[0], os.path.join(dest_dir, icon + '.icns')):
+                if not make_icns(pngs, os.path.join(dest_dir, icon + '.icns')):
                     print('note: %s: no icon (sips / iconutil refused)' % p.rel)
                     icon = None
-            write_bundle_info(app_dir, os.path.basename(exe), p.rel, version, icon)
+            write_bundle_info(app_dir, os.path.basename(exe), p.rel, version, icon,
+                              TOOL_TITLE if is_tool else None)
             signed = '%s  signed: %s' % ('  icon' if icon else '', sign_bundle(app_dir, dest))
         print('%-24s %-22s %6.1f MB  %3d file(s)%s%s' % (
             p.rel, os.path.basename(exe), os.path.getsize(dest) / 1e6, len(files),
             '  + themes/' if wants_themes else '', signed))
+
+    scripts = []
+    if is_tool and a.target_os == 'linux':
+        # the running window has its icon from the program; the menu entry needs a file
+        shutil.copy2(icon_pngs(built[0][0])[256], os.path.join(staging, 'themebuilder.png'))
+        d = os.path.join(staging, MENU_SCRIPT)
+        shutil.copyfile(os.path.join(FILES, 'themebuilder-' + MENU_SCRIPT), d)
+        os.chmod(d, 0o755)
+        scripts.append(d)
 
     bundled = []
     if a.bundle_lib:
@@ -817,7 +858,7 @@ def main(argv=None):
     if is_windows:
         make_7z(sevenzip, staging_parent, root_name, archive)
     else:
-        make_tar_xz(staging_parent, root_name, archive, programs)
+        make_tar_xz(staging_parent, root_name, archive, programs + scripts)
     digest = sha256_of(archive)
     with open(archive + '.sha256', 'wb') as h:
         h.write(('%s  %s\n' % (digest, os.path.basename(archive))).encode('ascii'))
