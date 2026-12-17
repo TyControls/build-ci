@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# TyControls #589: which forms get the application menu on a Mac. The program is menucase, which
-# the patch menu-589.patch adds to the examples.
+# TyControls #589: which forms get the application menu on a Mac. The program is menucase, a small
+# example that patches/menu-589.patch added while the fix was tried (see this file's history).
 #   mac-menu-589.sh <unpacked archive folder> <output folder>
 set -u
 root=$1; out=$2
