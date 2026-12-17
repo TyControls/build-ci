@@ -9,7 +9,9 @@ macOS, in the runner's own desktop session (winlist is scripts/winlist.swift, co
     python3 smoke-launch.py --winlist ./winlist <unpacked archive folder>
 
 A program passes when, within --timeout seconds, it is still running and owns a window of a
-usable size on the screen. On Linux xdotool finds the windows by the _NET_WM_PID that GTK and
+usable size on the screen. On macOS it must then also quit when it is asked to, the way the
+Dock asks (TyControls/TyControls#588: a bundle whose programs could not be closed passed the
+window check). On Linux xdotool finds the windows by the _NET_WM_PID that GTK and
 Qt both set; on macOS winlist prints the window server's list, which names the owning process.
 A program fails when it exits on its own (a missing shared library ends it at once; its output
 is printed) or shows nothing. Only processes started here are ended, by their own PID.
@@ -95,6 +97,16 @@ def screenshot(path):
         return False
 
 
+def quits(proc, timeout=10):
+    """macOS: asks the program to quit; True when it has ended by itself."""
+    subprocess.run([WINLIST, 'quit', str(proc.pid)], capture_output=True)
+    try:
+        proc.wait(timeout)
+        return True
+    except subprocess.TimeoutExpired:
+        return False
+
+
 def end(proc):
     if proc.poll() is None:
         proc.send_signal(signal.SIGTERM)
@@ -136,7 +148,7 @@ def main():
         rel = os.path.relpath(path, a.root)
         log = tempfile.TemporaryFile()
         proc = subprocess.Popen([path], cwd=os.path.dirname(path), stdout=log, stderr=subprocess.STDOUT)
-        shown = None
+        shown, closed, took = None, True, 0
         t0 = time.time()
         try:
             while time.time() - t0 < a.timeout:
@@ -146,21 +158,28 @@ def main():
                 big = [w for w in windows_of(proc.pid) if w[1] >= 50 and w[2] >= 30]
                 if big:
                     shown = big[0]
+                    took = time.time() - t0
                     if os.path.basename(path) in shoot:
                         time.sleep(3)          # let it finish its first paint
                         if proc.poll() is None:
                             shot = os.path.join(a.shots, os.path.basename(path) + '.png')
                             print('        screenshot %s' % ('saved' if screenshot(shot) else 'FAILED'))
                     break
+            if shown and WINLIST:
+                time.sleep(1)
+                closed = quits(proc)
         finally:
             code = proc.poll()
             end(proc)
         log.seek(0)
         output = log.read().decode('utf-8', 'replace').strip().splitlines()
         log.close()
-        if shown:
+        if shown and closed:
             ok += 1
-            print('  ok  %-44s %4.1fs  %dx%d' % (rel, time.time() - t0, shown[1], shown[2]), flush=True)
+            print('  ok  %-44s %4.1fs  %dx%d' % (rel, took, shown[1], shown[2]), flush=True)
+        elif shown:
+            bad.append(rel)
+            print('FAIL  %-44s shows a window, but does not quit when asked to' % rel, flush=True)
         else:
             why = ('exited on its own with code %s' % code) if code is not None else \
                   ('no window after %d s' % a.timeout)
@@ -168,7 +187,8 @@ def main():
             print('FAIL  %-44s %s' % (rel, why), flush=True)
             for l in output[-8:]:
                 print('        ' + l)
-    print('smoke: %d of %d programs opened a window' % (ok, len(programs)))
+    print('smoke: %d of %d programs opened a window%s' %
+          (ok, len(programs), ' and quit when asked to' if WINLIST else ''))
     if bad:
         print('failed: ' + ' '.join(bad))
         return 1

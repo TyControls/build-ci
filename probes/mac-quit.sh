@@ -19,7 +19,12 @@ for name in ${APPS:-demo admin button}; do
     open "$app"; sleep 7
     pid=$(pgrep -f "$app/Contents/MacOS/" | head -1)
     [ -n "$pid" ] || { echo "$name $way: did not start"; fail=1; continue; }
-    read -r x y w h < <("$d" bounds "$pid" | tail -1)
+    for _ in $(seq 20); do
+      read -r x y w h < <("$d" bounds "$pid" | tail -1)
+      [ -n "$h" ] && break
+      sleep 1
+    done
+    sleep 2
     echo "== $name, $way: pid $pid, window $x $y $w $h"
     case $way in
       menu)
@@ -37,7 +42,7 @@ for name in ${APPS:-demo admin button}; do
       ps -o pid,stat,%cpu,etime,command -p "$pid"
       screencapture -x "$out/$name-$way.png"
       sample "$pid" 2 -file "$out/$name-$way.sample.txt" >/dev/null 2>&1
-      sed -n '/Call graph/,/Total number/p' "$out/$name-$way.sample.txt" | head -60
+      sed -n '/Call graph/,/Total number/p' "$out/$name-$way.sample.txt" | head -24
       fail=1
       kill "$pid"; sleep 2; kill -9 "$pid" 2>/dev/null
     else

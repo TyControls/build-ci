@@ -63,6 +63,9 @@ A full run takes about 15 minutes on Linux and 20 to 30 on macOS.
 - **FPC on macOS** comes from the official 3.2.2 package on SourceForge (both architectures).
   Homebrew has no Intel bottle any more and its source build fails with the current assembler.
 - **`macos-15-intel`** is the last Intel image GitHub offers; it goes away in 2027.
+- **`NSPrincipalClass`** in the bundles must be `TCocoaApplication`: LCL makes its application
+  object from it, and with AppKit's own class there no program can be closed
+  (TyControls/TyControls#588). On macOS the start check therefore also asks each program to quit.
 - The start check proves that a program starts and shows a window. A program that falls back
   quietly when a run-time file is missing still passes; the screenshots are for that.
 

@@ -561,6 +561,9 @@ def make_tar_xz(staging_parent, root_name, archive, programs):
                 tar.addfile(info)
 
 
+# NSPrincipalClass: LCL makes its application object from it (cocoaint.pas, InitApplication).
+# With NSApplication there AppKit's event loop runs instead of LCL's, and the program cannot be
+# closed (TyControls/TyControls#588).
 INFO_PLIST = '''<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -576,7 +579,7 @@ INFO_PLIST = '''<?xml version="1.0" encoding="UTF-8"?>
   <key>CFBundleShortVersionString</key><string>%(version)s</string>
   <key>CFBundleVersion</key><string>%(version)s</string>
   <key>NSHighResolutionCapable</key><true/>
-  <key>NSPrincipalClass</key><string>NSApplication</string>
+  <key>NSPrincipalClass</key><string>TCocoaApplication</string>
 </dict>
 </plist>
 '''
