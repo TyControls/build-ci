@@ -1,5 +1,128 @@
+diff --git a/examples/classic/menucase/menucase.lpi b/examples/classic/menucase/menucase.lpi
+new file mode 100644
+index 000000000..19708e408
+--- /dev/null
++++ b/examples/classic/menucase/menucase.lpi
+@@ -0,0 +1,33 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<CONFIG>
++  <ProjectOptions>
++    <Version Value="12"/>
++    <General>
++      <Flags>
++        <MainUnitHasCreateFormStatements Value="False"/>
++        <MainUnitHasTitleStatement Value="False"/>
++      </Flags>
++      <SessionStorage Value="InProjectDir"/>
++      <Title Value="menucase"/>
++    </General>
++    <BuildModes Count="1"><Item1 Name="Default" Default="True"/></BuildModes>
++    <RequiredPackages Count="3"><Item3><PackageName Value="tycontrols"/></Item3>
++      <Item1><PackageName Value="LCL"/></Item1>
++      <Item2><PackageName Value="BGRABitmapPack"/></Item2>
++    </RequiredPackages>
++    <Units Count="1">
++      <Unit0><Filename Value="menucase.lpr"/><IsPartOfProject Value="True"/></Unit0>
++    </Units>
++  </ProjectOptions>
++  <CompilerOptions>
++    <Version Value="11"/>
++    <Target>
++      <Filename Value="menucase"/>
++    </Target>
++    <SearchPaths>
++      
++      <UnitOutputDirectory Value="lib/$(TargetCPU)-$(TargetOS)"/>
++    </SearchPaths>
++    <SyntaxOptions><SyntaxMode Value="ObjFPC"/></SyntaxOptions>
++  </CompilerOptions>
++</CONFIG>
+diff --git a/examples/classic/menucase/menucase.lpr b/examples/classic/menucase/menucase.lpr
+new file mode 100644
+index 000000000..df89e6b59
+--- /dev/null
++++ b/examples/classic/menucase/menucase.lpr
+@@ -0,0 +1,78 @@
++program menucase;
++{ #589, on a Mac: which forms get the application menu. menucase <case>. Not for release. }
++{$mode objfpc}{$H+}
++uses
++  {$IFDEF UNIX}cthreads,{$ENDIF} Interfaces, Classes, SysUtils, Forms, Controls, Menus, ExtCtrls, tyControls.Form;
++type
++  TCaseForm = class(TTyForm)
++  private
++    FMine: TMainMenu;
++    procedure Shown(Sender: TObject);
++    procedure FreeMine(Sender: TObject);
++  public
++    constructor Create(AOwner: TComponent); override;
++  end;
++var
++  N: string;
++  Main: TCaseForm;
++  Splash: TTyForm;
++
++constructor TCaseForm.Create(AOwner: TComponent);
++begin
++  inherited Create(AOwner);
++  Caption := 'case ' + N;
++  SetBounds(200, 200, 400, 300);
++  if N = 'early' then Show;
++  if (N = 'later') or (N = 'freed') then OnShow := @Shown;
++end;
++
++function NewMenu(AOwner: TComponent): TMainMenu;
++var mi: TMenuItem;
++begin
++  Result := TMainMenu.Create(AOwner);
++  mi := TMenuItem.Create(Result);
++  mi.Caption := 'Mine';
++  Result.Items.Add(mi);
++end;
++
++procedure TCaseForm.Shown(Sender: TObject);
++var t: TTimer;
++begin
++  if FMine <> nil then Exit;
++  if N = 'later' then
++    FMine := NewMenu(Self)
++  else
++  begin
++    FMine := NewMenu(nil);
++    Menu := FMine;
++    t := TTimer.Create(Self);
++    t.Interval := 1500;
++    t.OnTimer := @FreeMine;
++  end;
++end;
++
++procedure TCaseForm.FreeMine(Sender: TObject);
++begin
++  TTimer(Sender).Enabled := False;
++  FreeAndNil(FMine);
++end;
++
++begin
++  N := ParamStr(1);
++  if N = '' then N := 'plain';
++  Application.Title := 'Menu case';
++  Application.Initialize;
++  Splash := nil;
++  if N = 'splash' then
++  begin
++    Splash := TTyForm.CreateNew(nil);
++    Splash.SetBounds(100, 100, 200, 100);
++    Splash.Show;
++    Application.ProcessMessages;
++    Sleep(500);
++    Application.ProcessMessages;
++  end;
++  Application.CreateForm(TCaseForm, Main);
++  FreeAndNil(Splash);
++  Application.Run;
++end.
 diff --git a/source/tyControls.Form.Form.inc b/source/tyControls.Form.Form.inc
-index edfcf3cc1..c1535fbd6 100644
+index edfcf3cc1..9a4b02f77 100644
 --- a/source/tyControls.Form.Form.inc
 +++ b/source/tyControls.Form.Form.inc
 @@ -56,6 +56,7 @@ begin
@@ -20,7 +143,7 @@ index edfcf3cc1..c1535fbd6 100644
  end;
  
  {$IFDEF LCLCocoa}
-@@ -223,6 +227,20 @@ begin
+@@ -223,6 +227,26 @@ begin
      only clears a menu that this association supplied. }
    if (barMenu <> nil) or (Menu = FCocoaBarMenu) then Menu := barMenu;
    FCocoaBarMenu := barMenu;
@@ -31,17 +154,42 @@ index edfcf3cc1..c1535fbd6 100644
 +  a menu that comes from a TMainMenu: for a form without one it installs an empty menu, and the
 +  program is left with the Apple menu alone. So the main form, when nothing has given it a
 +  menu, gets an empty one. LCL uses the main form's menu for windows that have none, so one
-+  form is enough. Any menu set later, by the program or by MenuBar, takes its place. }
++  form is enough. Any menu set later, by the program or by MenuBar, takes its place, and when
++  that one is freed the empty one is back (Notification).
++  With no main form yet, any form on show gets one: it may be the main form, which
++  Application.CreateForm knows only once its constructor is through (Visible = True in the
++  .lfm, a Show in OnCreate), or a splash or login window ahead of it. Nothing is done before
++  the window exists: until then the .lfm may still bring a menu. }
 +procedure TTyForm.EnsureCocoaAppMenu;
 +begin
-+  if (Menu <> nil) or (Application.MainForm <> Self) or IsEmbedded
++  if (Menu <> nil) or not HandleAllocated or IsEmbedded
++     or ((Application.MainForm <> nil) and (Application.MainForm <> Self))
 +     or TyFormIsDesigning(Self) or (csDestroying in ComponentState) then Exit;
 +  if FCocoaAppMenu = nil then FCocoaAppMenu := TMainMenu.Create(nil);
 +  Menu := FCocoaAppMenu;
  end;
  {$ENDIF}
  
-@@ -543,6 +561,9 @@ begin
+@@ -509,7 +533,18 @@ end;
+ 
+ procedure TTyForm.Notification(AComponent: TComponent; Operation: TOperation);
+ begin
++  {$IFDEF LCLCocoa}
++  { #589: LCL makes a TMainMenu the form owns its Form.Menu while it has none. The empty one
++    does not count. }
++  if (Operation = opInsert) and (FCocoaAppMenu <> nil) and (Menu = FCocoaAppMenu)
++     and (AComponent is TMainMenu) and (AComponent.Owner = Self) then
++    Menu := nil;
++  {$ENDIF}
+   inherited Notification(AComponent, Operation);
++  {$IFDEF LCLCocoa}
++  if (Operation = opRemove) and (AComponent is TMainMenu) and (AComponent <> FCocoaAppMenu) then
++    EnsureCocoaAppMenu;
++  {$ENDIF}
+   if (Operation = opRemove) and (AComponent = FStyleSource) then
+   begin
+     { The controller the form resolves from is going -- its own, or the inherited one: back to
+@@ -543,6 +578,9 @@ begin
      FCocoaBarMenu := nil;
      {$ENDIF}
      FMenuBar := nil;
@@ -51,7 +199,7 @@ index edfcf3cc1..c1535fbd6 100644
    end
    else if (Operation = opInsert) and (FSurface = nil) and (AComponent.Owner = Self)
       and (AComponent is TTyCustomFormSurface) then
-@@ -2631,6 +2652,9 @@ begin
+@@ -2631,6 +2669,9 @@ begin
    { A form created in code may have had no Invalidate since it was made: it is themed before
      it is first seen (a no-op when nothing moved). }
    ApplyTheme(False);
