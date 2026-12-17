@@ -16,8 +16,9 @@ openbox >/dev/null 2>&1 &
 sleep 1
 
 i=0
-# the last one has everything the Exec line must quote
-for name in plain 'My Tools (4.0)' '主题 tools' 'a"b`c$HOME\d%f'; do
+# the last one has everything the Exec line must quote (a % is written %%, as the format says,
+# but GLib then does not find the program: it looks for the name before undoing the %%)
+for name in plain 'My Tools (4.0)' '主题 tools' 'a"b`c$HOME\d'; do
   i=$((i + 1))
   dir="$HOME/$name"
   echo "== $dir"
